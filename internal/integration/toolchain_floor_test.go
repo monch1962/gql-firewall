@@ -74,6 +74,45 @@ func TestBuild_GoModToolchainPinnedToSecurityFloor(t *testing.T) {
 	}
 }
 
+// Not in CAPEC: documentation drift from the asserted toolchain security floor.
+// The README states the minimum Go version a builder must use; if that drifts
+// below the go.mod pin it invites a build with GO-2026-6859 (net/http
+// MaxBytesReader header race) — the exact primitive this proxy relies on to
+// bound request bodies. A pin nobody re-reads is how the downgrade returns.
+func TestBuild_ReadmeToolchainFloorIsNotBelowPin(t *testing.T) {
+	modRaw, err := os.ReadFile("../../go.mod")
+	if err != nil {
+		t.Fatalf("read go.mod: %v", err)
+	}
+	m := regexp.MustCompile(`(?m)^toolchain\s+(\S+)\s*$`).FindStringSubmatch(string(modRaw))
+	if m == nil {
+		t.Fatalf("go.mod has no toolchain directive; the vulnerable-toolchain floor is unenforced")
+	}
+	pinned := m[1]
+	pm, pn, pp, ok := parseGoVersion(pinned)
+	if !ok {
+		t.Fatalf("cannot parse toolchain directive %q", pinned)
+	}
+
+	readmeRaw, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatalf("read README.md: %v", err)
+	}
+	rm := regexp.MustCompile(`(?m)^-\s*Go\s+(\d+\.\d+\.\d+)\+`).FindStringSubmatch(string(readmeRaw))
+	if rm == nil {
+		t.Fatalf("README prerequisites state no minimum Go version (- Go X.Y.Z+)")
+	}
+	advertised := rm[1]
+	am, an, ap, okA := parseGoVersion(advertised)
+	if !okA {
+		t.Fatalf("cannot parse README Go version %q", advertised)
+	}
+	if am < pm || (am == pm && (an < pn || (an == pn && ap < pp))) {
+		t.Fatalf("README advertises Go %s+ but go.mod pins %s: a build at the advertised floor "+
+			"reintroduces the stdlib advisories the pin exists to exclude", advertised, pinned)
+	}
+}
+
 func parseGoVersion(v string) (major, minor, patch int, ok bool) {
 	v = strings.TrimPrefix(v, "go")
 	if i := strings.IndexFunc(v, func(r rune) bool {

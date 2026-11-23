@@ -335,7 +335,7 @@ Rules of the model:
 ## Quick Start
 
 ### Prerequisites
-- Go 1.26.10+ (for building — the toolchain is pinned in `go.mod`; the go1.25 line is end-of-life and carries reachable `net/http` DoS advisories)
+- Go 1.26.11+ (for building — the toolchain is pinned in `go.mod`; the go1.25 line is end-of-life and carries reachable `net/http` DoS advisories, as does go1.26.10 via GO-2026-6859)
 - OPA 1.0+ (optional, for policy evaluation — `opa test opa-policies/` validates)
 
 ### Install & Run
