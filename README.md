@@ -567,17 +567,17 @@ Request Flow
 
 ```
 gql-firewall/
-├── cmd/server/main.go            # Entry point — wires everything together (+ test, 25 tests)
+├── cmd/server/main.go            # Entry point — wires everything together (+ test, 46 tests)
 ├── config/params.json             # Sample OPA parameters
 ├── internal/
-│   ├── parser/                    # GraphQL query analysis (45 tests, including Rust compat)
+│   ├── parser/                    # GraphQL query analysis (135 tests, including Rust compat)
 │   ├── opa/                       # OPA evaluator: sidecar, embedded, data store, input builder (63 tests)
 │   ├── metrics/                   # Prometheus instrumentation (11 tests)
-│   ├── proxy/                     # HTTP reverse proxy (163 tests, incl. rounds 1–11)
+│   ├── proxy/                     # HTTP reverse proxy (177 tests, incl. rounds 1–18)
 │   ├── tenant/                    # Tenant identity resolvers (26 tests: header + HMAC)
 │   ├── ratelimit/                 # Token-bucket rate limiter (7 tests)
 │   ├── testutil/                  # Shared test helpers  
-│   └── integration/               # End-to-end pipeline tests (22 tests, including e2e HTTP tests)
+│   └── integration/               # End-to-end pipeline tests (25 tests, including e2e HTTP tests)
 ├── opa-policies/                  # OPA Rego policy templates (49 tests)
 │   ├── graphql.rego              # 13 attack categories, parameterized via input.params
 │   └── graphql_test.rego         # 49 policy tests
@@ -589,18 +589,20 @@ gql-firewall/
 ## Test Suite
 
 ```
-Go:           487 test functions (587 including subtests)
-              server(46), tenant(26), parser(135), proxy(177), integration(22), opa(63), metrics(11), ratelimit(7)
+Go:           490 test functions (590 including subtests)
+              server(46), tenant(26), parser(135), proxy(177), integration(25), opa(63), metrics(11), ratelimit(7)
 OPA/Rego:     49 tests   — 13 attack categories, edge cases, combined rules, tenant assurance
-Total:        536 test functions (636 including subtests) — all passing
+Total:        539 test functions (639 including subtests) — all passing
 ```
 
 ### Dependency & toolchain hygiene
 
 `govulncheck ./...` reports **0 vulnerabilities affecting this codebase** (0 in imported
-packages). Two regression guards (`internal/integration/toolchain_floor_test.go`) fail the
-build if `runtime.Version()` or the `go.mod` `toolchain` pin drops below `go1.26.11`, so a
-downgrade cannot silently reintroduce the fixed stdlib vectors (HPACK encoder race crash,
+packages). Five regression guards (`internal/integration/toolchain_floor_test.go`) fail the
+build if `runtime.Version()`, the `go.mod` `toolchain` pin, the README's advertised floor, the
+`Dockerfile` builder image (`FROM golang:X.Y.Z`, which decides the stdlib baked into the
+released container), or the CI `GO_VERSION` line drops below `go1.26.11`, so a downgrade
+cannot silently reintroduce the fixed stdlib vectors (HPACK encoder race crash,
 HTTP/2 trailer memory exhaustion, MIME header memory-limit bypass, CONNECT
 desynchronization, x509 trust, MaxBytesReader header-race crash).
 
