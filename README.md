@@ -137,6 +137,8 @@ All verified with TDD — tests written first, then defenses implemented.
 | **R102** | **Value-node bomb — string literals were free** (R101 charged name/number tokens and skipped string literals because their *content* is inert; but each literal still materialises an `ast.Value`, so `{a(x:["s" "s" …])}` with 100,000 literals is a 390KB body the scan scored as **2 nodes**. It parsed and allocated **24.5MB** — 10.7× the 10,000-node ceiling, ~63MB per parse at the 1MB body limit, ~4GB across the 64-slot pool) | Every string and block-string literal is charged as one AST node in the same linear pre-parse scan; bytes *inside* the literal stay free, so a single 400KB string argument is still one node and still forwarded. Measured after: a 900KB / 150,000-literal bomb is rejected in **19ms with +5.7MB RSS** (the body copy only), live `400`, batch of 8 rejected at item 0 | ✅ |
 | **R103** | **Empty-container value bomb — `[]` and `{}` were free** (R101/R102 charged names, numbers and literals but left `{` and `[` uncounted, reasoning that only the leaves inside a container cost anything. An *empty* container is still an AST node: `[]` and `{}` are valid GraphQL values, each materialises an `ast.ListValue`/`ast.ObjectValue`, and the scan charged nothing. `{a(x:[[] [] …])}` with 100,000 empty lists is a 300KB depth-1 body scored as **2 nodes** — 3 bytes of payload per AST node, *cheaper* than R102's literal bomb — and it parsed and allocated **31.3MB**, 11× the ceiling; the `{}` spelling gave 15.6MB for 150KB. At the 1MB body limit that is ~100MB per parse, ~6GB across the 64-slot pool) | Container tokens are charged to the same node budget as leaves — one node per `{` or `[` — in the same linear, allocation-free pre-parse scan. Accounting is now exact rather than conservative: `f(x:[1])` is four real AST nodes (field, argument, ListValue, int) and costs four. Measured after: a 300KB / 100,000-container bomb is rejected by the scan with **no parse and no allocation**, live `400` in 4.7ms with the upstream never reached and RSS flat at 29MB; the batch envelope is rejected whole; large-but-admissible documents (2,500 fields, 400KB single string argument) still forward | ✅ |
 | **R104** | **Node budget bound only the paths that had a test** (R101-R103 pinned the budget on the POST body and the batch envelope. The GraphQL-over-HTTP GET branch (`?query=`) reaches the parser by a separate route; with an allowing policy an over-budget GET document would forward to the upstream and expand into a full AST there. Correct today, but unpinned — a refactor dropping the scan on that branch broke nothing in the suite) | The GET branch is pinned to the same budgeted parse by two wire tests: an over-budget GET is rejected `400` with the upstream never reached, and a large-but-admissible GET still forwards. Proven with a build-time overlay that removes the GET parse — the test flips to `200` with the upstream called, so the pin has teeth rather than describing itself | ✅ |
+| **R105** | **Alias hid the field from every name-based rule** (`s:__schema`, `t:__type(name:"Query")` and `u:user { p:password }` all forwarded `200` with the upstream called while the unaliased forms returned `403`: the parser recorded the *response key* in `field_paths`, so the introspection deny, the field blocklist and the schema validator never saw the real field — a one-character rename defeated them) | `field_paths` is built from the field the server resolves, not the alias, so introspection/blocklist/allowlist/schema rules match regardless of aliasing; aliases still count toward `field_count` and the AST node budget, so alias bombs stay bounded. Verified live: every aliased form now returns `403` with the upstream never reached | ✅ |
+| **R106** | **Empty parameter set meant "no limits"** (embedded mode started with `--opa-embed` but no `--opa-params` left `input.params` empty, so every shape rule — depth, field count, cost, directives, batch, lists, fragment spreads, persisted queries — was inert. A depth-500 query and a 200-alias query forwarded `200` unexamined while the README advertised depth 10 / 100 fields. Tests asserting "allowed when param not set" encoded the bug) | The policy resolves each parameter through a `param()` helper with the documented secure defaults, so an absent key falls back to the documented limit while an explicit `false`/`0`/`[]` still overrides. Works for both embedded mode and a data-less OPA sidecar; the tests that asserted fail-open behaviour were flipped, and live probes confirm depth-50 to depth-500, 200 aliases and oversized cost are all rejected `400`/`403` with realistic traffic still forwarding | ✅ |
 
 ## CLI Flags
 
@@ -315,8 +317,8 @@ Rules of the model:
 - **OPA decision caching** — Avoids redundant OPA calls for repeated query patterns. ~200µs vs ~2ms RPC on cache hit.
 
 ### Security
-- **157 attack vectors covered** (45 OPA Rego + 112 red-team HTTP transport)
-- **Red-team verified** — 192 `TestAttack_*` simulation tests across the Go packages (parser 36, proxy 134, tenant 6, server 15, ratelimit 1) plus 49 Rego policy tests. Real vulnerabilities found and patched across 18 rounds.
+- **159 attack vectors covered** (47 OPA Rego + 112 red-team HTTP transport)
+- **Red-team verified** — 198 `TestAttack_*` simulation tests across the Go packages (parser 39, proxy 134, tenant 6, server 15, ratelimit 1, integration 3) plus 55 Rego policy tests. Real vulnerabilities found and patched across 19 rounds.
 - **Deny-override model** — requests pass by default, blocked only by matching deny rules (safe for phased rollout)
 - **Sensitive field blocking** — SSN, passwords, credit cards, API keys, secrets
 - **Introspection blocking** — direct + nested paths
@@ -430,6 +432,12 @@ All firewall parameters are injected as OPA data. Create a JSON file that mirror
 | `cost_budget` | number | 50 | Complexity budget (depth × field_count) |
 | `require_persisted_queries` | bool | false | Block dynamic (non-persisted) queries |
 | `allowed_operation_names` | array | `[]` | Only allow these operation names (blocks unnamed + unlisted) |
+
+**Secure by default.** Every parameter above has the default shown even when no
+params file is supplied: the policy resolves absent keys through `param()` to
+the documented value, so `--opa-embed` alone (or a data-less OPA sidecar) still
+enforces depth 10 / 100 fields / cost 50 and blocks subscriptions. An explicit
+`false`, `0` or `[]` still overrides a limit for an operator who wants it off.
 
 ### OPA Policies
 
@@ -577,10 +585,10 @@ gql-firewall/
 │   ├── tenant/                    # Tenant identity resolvers (26 tests: header + HMAC)
 │   ├── ratelimit/                 # Token-bucket rate limiter (7 tests)
 │   ├── testutil/                  # Shared test helpers  
-│   └── integration/               # End-to-end pipeline tests (25 tests, including e2e HTTP tests)
-├── opa-policies/                  # OPA Rego policy templates (49 tests)
-│   ├── graphql.rego              # 13 attack categories, parameterized via input.params
-│   └── graphql_test.rego         # 49 policy tests
+│   └── integration/               # End-to-end pipeline tests (28 tests, including e2e HTTP tests)
+├── opa-policies/                  # OPA Rego policy templates (55 tests)
+│   ├── graphql.rego              # 13 attack categories, secure defaults + overrides via input.params
+│   └── graphql_test.rego         # 55 policy tests
 ├── README.md
 ├── go.mod / go.sum
 └── .gitignore
@@ -589,10 +597,10 @@ gql-firewall/
 ## Test Suite
 
 ```
-Go:           490 test functions (590 including subtests)
-              server(46), tenant(26), parser(135), proxy(177), integration(25), opa(63), metrics(11), ratelimit(7)
-OPA/Rego:     49 tests   — 13 attack categories, edge cases, combined rules, tenant assurance
-Total:        539 test functions (639 including subtests) — all passing
+Go:           496 test functions (596 including subtests)
+              server(46), tenant(26), parser(138), proxy(177), integration(28), opa(63), metrics(11), ratelimit(7)
+OPA/Rego:     55 tests   — 13 attack categories, edge cases, combined rules, tenant assurance
+Total:        551 test functions (651 including subtests) — all passing
 ```
 
 ### Dependency & toolchain hygiene

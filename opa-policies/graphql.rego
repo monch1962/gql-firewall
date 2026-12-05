@@ -12,6 +12,49 @@ allow if {
 }
 
 # =============================================================================
+# SECURE DEFAULTS
+# =============================================================================
+# The documented limits must apply even when no parameters were injected:
+# embedded mode started without --opa-params leaves input.params empty, and an
+# empty map must not mean "no limits" (fail-open). Before this, depth-500 and
+# 200-alias queries forwarded unexamined while the README advertised depth 10 /
+# 100 fields. An explicit value in input.params always wins, including false,
+# 0 and [] — an operator may knowingly disable a limit.
+
+defaults := {
+    "depth_limit": 10,
+    "max_field_count": 100,
+    "max_directives": 5,
+    "max_batch_size": 1,
+    "max_argument_depth": 5,
+    "max_lists_requested": 5,
+    "max_fragment_spreads": 15,
+    "cost_budget": 50,
+    "field_blocklist": [],
+    "field_allowlist": [],
+    "blocked_operations": ["subscription"],
+    "allowed_operations": [],
+    "allowed_operation_names": [],
+    "require_persisted_queries": false,
+}
+
+# param resolves a configured parameter, falling back to the secure default.
+param(name) := v if {
+    v := input.params[name]
+}
+
+param(name) := v if {
+    not param_present(name)
+    v := defaults[name]
+}
+
+# param_present tests key existence, so an explicit false/0/[] overrides.
+param_present(name) if {
+    _ = input.params[name]
+}
+
+
+# =============================================================================
 # ATTACK 0: Missing input fields (data integrity)
 # =============================================================================
 # Requests that are missing critical fields (depth, field_count, field_paths)
@@ -82,8 +125,8 @@ deny contains msg if {
 # Parameter: input.params.depth_limit (default 10).
 
 deny contains msg if {
-    input.depth > input.params.depth_limit
-    msg := sprintf("query depth %d exceeds limit %v", [input.depth, input.params.depth_limit])
+    input.depth > param("depth_limit")
+    msg := sprintf("query depth %d exceeds limit %v", [input.depth, param("depth_limit")])
 }
 
 # =============================================================================
@@ -94,7 +137,7 @@ deny contains msg if {
 # Parameter: input.params.max_field_count (default 100).
 
 deny contains msg if {
-    input.field_count > input.params.max_field_count
+    input.field_count > param("max_field_count")
     msg := sprintf("field count %d exceeds limit (possible alias bomb)", [input.field_count])
 }
 
@@ -106,9 +149,8 @@ deny contains msg if {
 # Parameter: input.params.max_directives (default 5).
 
 deny contains msg if {
-    input.params.max_directives
-    input.directives > input.params.max_directives
-    msg := sprintf("directive count %d exceeds limit %v", [input.directives, input.params.max_directives])
+    input.directives > param("max_directives")
+    msg := sprintf("directive count %d exceeds limit %v", [input.directives, param("max_directives")])
 }
 
 # =============================================================================
@@ -118,9 +160,8 @@ deny contains msg if {
 # Parameter: input.params.max_batch_size (default 1).
 
 deny contains msg if {
-    input.params.max_batch_size
-    input.batch_size > input.params.max_batch_size
-    msg := sprintf("batch size %d exceeds limit %v", [input.batch_size, input.params.max_batch_size])
+    input.batch_size > param("max_batch_size")
+    msg := sprintf("batch size %d exceeds limit %v", [input.batch_size, param("max_batch_size")])
 }
 
 # =============================================================================
@@ -130,7 +171,7 @@ deny contains msg if {
 # Parameter: input.params.field_blocklist (array of dot-separated paths).
 
 deny contains msg if {
-    some blocked in input.params.field_blocklist
+    some blocked in param("field_blocklist")
     some path in input.field_paths
     path == blocked
     msg := sprintf("field %q is blocked", [path])
@@ -138,19 +179,19 @@ deny contains msg if {
 
 # Field allowlist — if set, only these fields are permitted.
 deny contains msg if {
-    count(input.params.field_allowlist) > 0
+    count(param("field_allowlist")) > 0
     some path in input.field_paths
     not field_on_allowlist(path)
     msg := sprintf("field %q is not in the allowlist", [path])
 }
 
 field_on_allowlist(path) if {
-    some permitted in input.params.field_allowlist
+    some permitted in param("field_allowlist")
     path == permitted
 }
 
 field_on_allowlist(path) if {
-    some permitted in input.params.field_allowlist
+    some permitted in param("field_allowlist")
     startswith(path, permitted)
 }
 
@@ -164,29 +205,29 @@ field_on_allowlist(path) if {
 # these names are allowed; unnamed queries are blocked when list is non-empty).
 
 deny contains msg if {
-    some blocked in input.params.blocked_operations
+    some blocked in param("blocked_operations")
     input.operation_type == blocked
     msg := sprintf("operation type %q is blocked", [input.operation_type])
 }
 
 deny contains msg if {
-    count(input.params.allowed_operations) > 0
-    count({op | op = input.params.allowed_operations[_]; op == input.operation_type}) == 0
+    count(param("allowed_operations")) > 0
+    count({op | op = param("allowed_operations")[_]; op == input.operation_type}) == 0
     msg := sprintf("operation type %q is not allowed", [input.operation_type])
 }
 
 # Operation-name allowlist: when set, unnamed operations and operations whose
 # name is not in the list are blocked.
 deny contains msg if {
-    count(input.params.allowed_operation_names) > 0
+    count(param("allowed_operation_names")) > 0
     input.operation_name == ""
     msg := "anonymous queries are blocked when operation name allowlist is active"
 }
 
 deny contains msg if {
-    count(input.params.allowed_operation_names) > 0
+    count(param("allowed_operation_names")) > 0
     input.operation_name != ""
-    count({name | name = input.params.allowed_operation_names[_]; name == input.operation_name}) == 0
+    count({name | name = param("allowed_operation_names")[_]; name == input.operation_name}) == 0
     msg := sprintf("operation name %q is not in the allowlist", [input.operation_name])
 }
 
@@ -197,9 +238,8 @@ deny contains msg if {
 # Parameter: input.params.max_argument_depth (default 5).
 
 deny contains msg if {
-    input.params.max_argument_depth
-    input.argument_depth > input.params.max_argument_depth
-    msg := sprintf("argument depth %d exceeds limit %v", [input.argument_depth, input.params.max_argument_depth])
+    input.argument_depth > param("max_argument_depth")
+    msg := sprintf("argument depth %d exceeds limit %v", [input.argument_depth, param("max_argument_depth")])
 }
 
 # =============================================================================
@@ -209,8 +249,7 @@ deny contains msg if {
 # Parameter: input.params.max_lists_requested (default 5).
 
 deny contains msg if {
-    input.params.max_lists_requested
-    input.lists_requested > input.params.max_lists_requested
+    input.lists_requested > param("max_lists_requested")
     msg := sprintf("too many list fields requested (%d)", [input.lists_requested])
 }
 
@@ -222,9 +261,8 @@ deny contains msg if {
 # Parameter: input.params.max_fragment_spreads (default 15).
 
 deny contains msg if {
-    input.params.max_fragment_spreads
-    input.fragment_spread_count > input.params.max_fragment_spreads
-    msg := sprintf("fragment spread count %d exceeds limit %v", [input.fragment_spread_count, input.params.max_fragment_spreads])
+    input.fragment_spread_count > param("max_fragment_spreads")
+    msg := sprintf("fragment spread count %d exceeds limit %v", [input.fragment_spread_count, param("max_fragment_spreads")])
 }
 
 # =============================================================================
@@ -234,9 +272,8 @@ deny contains msg if {
 # Parameter: input.params.cost_budget (default 50).
 
 deny contains msg if {
-    input.params.cost_budget
-    (input.depth * input.field_count) > input.params.cost_budget
-    msg := sprintf("query cost %d exceeds budget %v", [input.depth * input.field_count, input.params.cost_budget])
+    (input.depth * input.field_count) > param("cost_budget")
+    msg := sprintf("query cost %d exceeds budget %v", [input.depth * input.field_count, param("cost_budget")])
 }
 
 # =============================================================================
@@ -246,7 +283,7 @@ deny contains msg if {
 # Parameter: input.params.require_persisted_queries (default false).
 
 deny contains "dynamic queries are not allowed" if {
-    input.params.require_persisted_queries == true
+    param("require_persisted_queries") == true
     not input.operation_name
     not input.query_hash
 }
@@ -254,13 +291,13 @@ deny contains "dynamic queries are not allowed" if {
 # Empty-string bypass: when operation_name or query_hash is "" (empty string),
 # Rego treats it as defined (not `not`-able). Check explicitly.
 deny contains "dynamic queries are not allowed" if {
-    input.params.require_persisted_queries == true
+    param("require_persisted_queries") == true
     input.operation_name == ""
     input.query_hash == ""
 }
 
 deny contains msg if {
-    input.params.require_persisted_queries == true
+    param("require_persisted_queries") == true
     input.operation_name
     not input.query_hash
     msg := sprintf("persisted query %q has no matching hash", [input.operation_name])

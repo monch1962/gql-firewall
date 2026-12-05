@@ -200,10 +200,12 @@ func (a *analyzer) walk(selections ast.SelectionSet, prefix string, depth int, i
 	for _, sel := range selections {
 		switch s := sel.(type) {
 		case *ast.Field:
+			// Policy rules (introspection deny, field blocklist, allowlist)
+			// reason about the field the server will resolve, not the response
+			// key the client chose: `s:__schema` must still look like
+			// `__schema` to every name-based rule. Using the alias here let a
+			// one-character rename evade them (CAPEC-676).
 			fieldName := s.Name
-			if s.Alias != "" {
-				fieldName = s.Alias
-			}
 			info.FieldCount++
 
 			// Count directives on this field

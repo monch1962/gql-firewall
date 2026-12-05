@@ -315,8 +315,10 @@ func TestOWASP_OpType_SubscriptionBlocked(t *testing.T) {
 		FieldPaths: []string{"onMessage"},
 		Params:     defaultParams,
 	}
-	// Without blocked_operations being set, subscriptions are allowed by default.
-	assertAllowed(t, e, input)
+	// blocked_operations defaults to ["subscription"] (documented in README),
+	// so a params-less deployment still refuses subscriptions. This test
+	// previously asserted the opposite, encoding the fail-open bug.
+	assertBlocked(t, e, input, "blocked")
 }
 
 func TestOWASP_OpType_BlockedOpTypeBlocked(t *testing.T) {
@@ -346,6 +348,9 @@ func TestOWASP_OpType_QueryAllowed(t *testing.T) {
 func TestOWASP_OpType_AllowedOpsEnforced(t *testing.T) {
 	params := copyMap(defaultParams)
 	params["allowed_operations"] = []interface{}{"query", "mutation"}
+	// Isolate the allowlist rule: an empty blocked_operations prevents the
+	// default subscription deny from answering first and hiding the reason.
+	params["blocked_operations"] = []interface{}{}
 	e := newOWASPEval(t, params)
 	input := &Input{
 		OperationType: "subscription", Depth: 1, FieldCount: 1,
@@ -548,21 +553,30 @@ func TestOWASP_Tenant_BlockedFieldEnforced(t *testing.T) {
 // Negative: attack that doesn't match its param should pass
 // =============================================================================
 
-func TestOWASP_Negative_DeepQueryWhenParamNotSet(t *testing.T) {
-	// Remove all budget-related params so no deny rule fires
+// =============================================================================
+// Secure defaults: removing a parameter must not disable a protection.
+// These two tests previously asserted that omitting the parameter left the
+// query allowed — that was the fail-open bug (embedded mode with no
+// --opa-params forwarded 500-deep and 200-alias queries).
+// =============================================================================
+
+func TestOWASP_Default_DeepQueryBlockedWithoutParam(t *testing.T) {
+	// Remove depth_limit and cost_budget: the documented defaults must apply.
+	// Depth 11 with one field keeps cost (11) under the default budget of 50,
+	// so only the depth rule can answer — the reason stays deterministic.
 	params := copyMap(defaultParams)
 	delete(params, "depth_limit")
 	delete(params, "cost_budget")
 	e := newOWASPEval(t, params)
 	input := &Input{
-		OperationType: "query", Depth: 100, FieldCount: 3,
+		OperationType: "query", Depth: 11, FieldCount: 1,
 		FieldPaths: []string{"a"},
 		Params:     params,
 	}
-	assertAllowed(t, e, input)
+	assertBlocked(t, e, input, "depth")
 }
 
-func TestOWASP_Negative_HighDirectivesWhenParamNotSet(t *testing.T) {
+func TestOWASP_Default_HighDirectivesBlockedWithoutParam(t *testing.T) {
 	params := copyMap(defaultParams)
 	delete(params, "max_directives")
 	e := newOWASPEval(t, params)
@@ -572,7 +586,7 @@ func TestOWASP_Negative_HighDirectivesWhenParamNotSet(t *testing.T) {
 		Directives: 999,
 		Params:     params,
 	}
-	assertAllowed(t, e, input)
+	assertBlocked(t, e, input, "directive count")
 }
 
 func TestOWASP_Negative_EmptyBlocklistBlocksNothing(t *testing.T) {

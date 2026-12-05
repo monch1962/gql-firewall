@@ -485,3 +485,57 @@ test_anonymous_allowed_when_verified_required if {
         "params": {"require_verified_tenant": true}
     }
 }
+
+# ===========================================================================
+# R105: secure defaults — documented limits must hold with no params injected
+# Embedded mode started without --opa-params previously left input.params an
+# empty object, so every shape rule below was inert: depth-500 and 200-alias
+# queries forwarded unexamined. Secure defaults close that fail-open path.
+# ===========================================================================
+test_defaults_block_deep_query_without_params if {
+    some msg in deny with input as {
+        "depth": 50, "field_count": 1, "operation_type": "query",
+        "field_paths": ["a"], "params": {}
+    }
+    contains(msg, "depth")
+}
+
+test_defaults_block_wide_query_without_params if {
+    some msg in deny with input as {
+        "depth": 1, "field_count": 200, "operation_type": "query",
+        "field_paths": ["a"], "params": {}
+    }
+    contains(msg, "field count")
+}
+
+test_defaults_block_oversized_batch_without_params if {
+    some msg in deny with input as {
+        "depth": 1, "field_count": 1, "operation_type": "query",
+        "batch_size": 5, "field_paths": ["a"], "params": {}
+    }
+    contains(msg, "batch size")
+}
+
+test_defaults_block_oversized_cost_without_params if {
+    some msg in deny with input as {
+        "depth": 10, "field_count": 30, "operation_type": "query",
+        "field_paths": ["a"], "params": {}
+    }
+    contains(msg, "query cost")
+}
+
+test_defaults_allow_small_query_without_params if {
+    allow with input as {
+        "depth": 2, "field_count": 5, "operation_type": "query",
+        "field_paths": ["user", "user.name"], "params": {}
+    }
+}
+
+test_defaults_respect_explicit_override if {
+    allow with input as {
+        "depth": 50, "field_count": 1, "operation_type": "query",
+        "field_paths": ["a"],
+        "params": {"depth_limit": 100, "cost_budget": 1000}
+    }
+}
+
