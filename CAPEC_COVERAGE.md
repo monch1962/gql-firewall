@@ -538,3 +538,19 @@ closing a way the previous bound was bypassed or left unbounded.
 be widened to `unlimited` by misconfiguration; operators who need larger
 documents must raise it in code and re-measure the pool's worst case.
 
+
+## Round 19 (Phase 2b): Per-Key Revocation
+
+CAPEC-21 — *Exploitation of Trusted Identifiers* (revocation half). Verified
+keys could be created but retired only wholesale: rotating the shared secret
+invalidates every key of that tenant at once, and waiting for `exp` is not an
+incident response. Keys minted for the same tenant in the same second were also
+byte-identical, so a single key could not be identified at all.
+
+| ID | Vector | Class | Control | Test file |
+|---|---|---|---|---|
+| R107 | A single leaked signed key could not be retired without rotating the secret for every client of that tenant (and duplicate keys minted in the same second were indistinguishable) | Trusted-identifier exploitation | Keys carry a random 128-bit `jti`, making every issue distinct; a bounded set of SHA-256 key **fingerprints** (never raw keys) is checked before the MAC, so the revoked key dies while its siblings keep working; admin API revoke/undo/list with optional TTL; atomic `0600` file persistence that must exist at startup (fail closed), plus reload for file edits; capacity bounded with lapsed-entry reclamation and `409` on overflow | internal/tenant/revocation_test.go, internal/proxy/attack_revocation_test.go, cmd/server/revocations_test.go |
+
+**Residual scope:** revocation covers `hmac` mode; `jwt` will reuse the same set
+once that resolver lands, and `header` mode cannot revoke an unverified claim
+(startup warns if a revocation file is configured with header mode).

@@ -105,6 +105,8 @@ func main() {
 		allowUnsigned   = flag.Bool("tenant-allow-unsigned", false, "Accept unsigned tenant keys in hmac mode during migration (still labelled unverified)")
 		issueTenant     = flag.String("tenant-key-issue", "", "Issue a signed tenant key for this tenant ID, print it and exit")
 		issueTTL        = flag.Duration("tenant-key-ttl", 720*time.Hour, "Lifetime for --tenant-key-issue (0 = no expiry)")
+		revocationFile  = flag.String("tenant-key-revocations", "", "Path to a revoked-key fingerprint file (created empty; required to exist)")
+		revocationMax   = flag.Int("tenant-key-revocations-max", tenant.DefaultMaxRevocations, "Maximum revoked key fingerprints held in memory")
 	)
 	flag.Parse()
 
@@ -156,16 +158,26 @@ func main() {
 		log.Fatal(err)
 	}
 
+	revocations, err := newRevocationStore(*revocationMax, *revocationFile)
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	resolver, err := tenant.ResolverFor(*tenantMode, tenant.Options{
 		Secrets:       tenantSecrets(*tenantKeySecret),
 		AllowUnsigned: *allowUnsigned,
 		ClockSkew:     60 * time.Second,
+		Revoked:       revocations.set,
 	})
 	if err != nil {
 		log.Fatal(err)
 	}
 	if *tenantMode == "hmac" && *allowUnsigned {
 		slog.Warn("unsigned tenant keys are still accepted (migration mode); set --tenant-allow-unsigned=false once clients use signed keys")
+	}
+	if *revocationFile != "" && (*tenantMode == "" || *tenantMode == "header") {
+		slog.Warn("revocations are configured but tenant mode is header: unverified identities cannot be revoked",
+			"mode", *tenantMode)
 	}
 	switch *unknownTenant {
 	case "deny", "allow":
@@ -249,7 +261,7 @@ func main() {
 
 	// Set up the admin API for live rule management
 	if *adminListenAddr != "" {
-		startAdminAPI(*adminListenAddr, *adminToken, evaluator, opaEval, opaStore, *tenantMode)
+		startAdminAPI(*adminListenAddr, *adminToken, evaluator, opaEval, opaStore, *tenantMode, revocations)
 	}
 
 	// Create the proxy handler with body size limit (H-6 fix)
@@ -429,8 +441,12 @@ func requireAdminAuth(expectedToken string, next http.HandlerFunc) http.HandlerF
 }
 
 // adminMux creates the admin API HTTP mux with all handlers configured.
-func adminMux(token string, eval *compositeEvaluator, opaEval opa.Evaluator, store *opa.DataStore, tenantMode string) *http.ServeMux {
+func adminMux(token string, eval *compositeEvaluator, opaEval opa.Evaluator, store *opa.DataStore, tenantMode string, revocations *revocationStore) *http.ServeMux {
 	mux := http.NewServeMux()
+
+	if revocations != nil {
+		revocations.registerRoutes(mux, token)
+	}
 
 	mux.HandleFunc("/admin/rules", requireAdminAuth(token, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -529,8 +545,8 @@ func adminMux(token string, eval *compositeEvaluator, opaEval opa.Evaluator, sto
 }
 
 // startAdminAPI starts the admin HTTP server for live rule management.
-func startAdminAPI(addr, token string, eval *compositeEvaluator, opaEval opa.Evaluator, store *opa.DataStore, tenantMode string) {
-	mux := adminMux(token, eval, opaEval, store, tenantMode)
+func startAdminAPI(addr, token string, eval *compositeEvaluator, opaEval opa.Evaluator, store *opa.DataStore, tenantMode string, revocations *revocationStore) {
+	mux := adminMux(token, eval, opaEval, store, tenantMode, revocations)
 	adminServer := &http.Server{
 		Addr:              addr,
 		Handler:           mux,

@@ -225,6 +225,8 @@ func (h *Handler) resolveIdentity(r *http.Request) (tenant.Identity, error) {
 	}
 	result := "present"
 	switch {
+	case errors.Is(err, tenant.ErrRevokedKey):
+		result = "revoked"
 	case err != nil:
 		result = "invalid"
 	case id.TenantID == "":

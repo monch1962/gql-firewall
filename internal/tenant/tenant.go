@@ -31,6 +31,7 @@ const (
 var (
 	ErrInvalidKey = errors.New("invalid tenant key")
 	ErrExpiredKey = errors.New("expired tenant key")
+	ErrRevokedKey = errors.New("revoked tenant key")
 )
 
 // MaxCredentialLen bounds the X-API-Key header before any decoding or MAC work.
@@ -59,6 +60,9 @@ type Options struct {
 	AllowUnsigned bool
 	// ClockSkew tolerates small clock differences when checking expiry.
 	ClockSkew time.Duration
+	// Revoked, when non-nil, refuses keys whose fingerprint was revoked. Checked
+	// before the signature so emergency revocation needs no secret rotation.
+	Revoked *RevocationSet
 	// Now overrides the clock (tests only).
 	Now func() time.Time
 }

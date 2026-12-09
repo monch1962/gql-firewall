@@ -32,8 +32,11 @@ deny contains msg if {
 v1.<base64url(payload)>.<base64url(HMAC-SHA256(secret, "v1." + payload))>
 ```
 
-`payload` is `{"tid":"acme","exp":1730000000,"iat":1729996400}`. `exp` is Unix
-seconds and is omitted for non-expiring keys. Properties:
+`payload` is `{"tid":"acme","exp":1730000000,"iat":1729996400,"jti":"9f2c…"}`.
+`exp` is Unix seconds and is omitted for non-expiring keys; `jti` is a random
+128-bit key ID that makes every issued key distinct — including two keys minted
+for the same tenant in the same second — which is what allows one key to be
+revoked without touching its siblings. Properties:
 
 - The MAC covers the version prefix, so a future `v2` cannot be downgraded to
   `v1`.
@@ -114,11 +117,60 @@ Add the new secret first, keep the old one until every client has reissued:
 Then remove `$OLD`. Rotation never requires downtime, and `hmac.Equal` compares
 every secret so timing does not reveal which one matched.
 
+## Revoking a single key
+
+Rotation retires *every* key signed with a secret. When one key leaks, that is
+too blunt: you want that key refused while the other clients of the same tenant
+keep working. Revoke it by fingerprint instead.
+
+```bash
+# Fingerprint = SHA-256 of the key string exactly as sent in X-API-Key
+FP=$(printf '%s' "$LEAKED_KEY" | sha256sum | cut -d' ' -f1)
+
+curl -X POST https://127.0.0.1:8082/admin/revocations \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -d "{\"fingerprints\":[\"$FP\"]}"          # or {"keys":["$LEAKED_KEY"]}, hashed server-side
+
+curl -X DELETE "https://127.0.0.1:8082/admin/revocations/$FP"   # undo
+curl https://127.0.0.1:8082/admin/revocations                    # count + fingerprints
+```
+
+Add `"ttl":"24h"` to make the revocation temporary — useful when the leaked key
+expires sooner than you can rotate. Behaviour:
+
+- Only **fingerprints** are stored, never raw keys, so the set cannot become a
+  credential store; the admin API and the file expose hashes only.
+- The check runs *before* the MAC, so a revoked key is refused while its secret
+  is still configured; sibling keys signed with that secret are unaffected.
+- A revoked key is `401`, counted as `tenant_identity_total{...,result="revoked"}`,
+  and logged server-side.
+- The set is bounded (`--tenant-key-revocations-max`, default 100 000) and
+  lapsed entries are reclaimed when it fills; exceeding capacity returns `409`.
+
+Durability: point `--tenant-key-revocations` at a file (create it empty first —
+a missing file is a startup error rather than a silent no-op). Every change is
+written atomically with mode `0600`, so revocations survive a restart. Editing
+the file by hand and calling `POST /admin/revocations/reload` also works, which
+is the supported way to bulk-import or purge.
+
+File format, one entry per line:
+
+```
+# lines starting with '#' are comments
+<64 hex chars>                    # permanent revocation
+<64 hex chars>,<unix timestamp>   # temporary revocation
+```
+
+Revocation applies only in verified modes (`hmac`, and `jwt` once available): an
+identity you cannot verify cannot meaningfully be revoked. In `header` mode the
+flag is ignored and startup warns.
+
 ## Responses
 
 | Situation | Status | Body |
 |---|---|---|
 | Key present but forged, malformed or expired | `401` | `{"error": "invalid tenant credentials"}` |
+| Key present but revoked | `401` | `{"error": "invalid tenant credentials"}` |
 | Key valid, tenant not registered (and tenants exist) | `403` | `reason: unknown tenant is not registered` |
 | Key valid, tenant registered | forwarded | — |
 | No key | forwarded as anonymous | — |
@@ -130,8 +182,10 @@ server-side.
 ## Telemetry
 
 - `gql_firewall_tenant_identity_total{source,result}` — `result` is `present`,
-  `absent` or `invalid`. Alert on a sustained `invalid` rate (probing, or a
-  client with a retired secret) and on `source="header"` after stage 3.
+  `absent`, `invalid` or `revoked`. Alert on a sustained `invalid` rate
+  (probing, or a client with a retired secret), on any `revoked` (a key you
+  retired is still in use — the leak is live), and on `source="header"` after
+  stage 3.
 - `gql_firewall_requests_blocked_total{reason="unknown_tenant"}` — valid
   signature for a tenant this firewall has no configuration for.
 

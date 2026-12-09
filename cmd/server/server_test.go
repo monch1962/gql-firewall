@@ -340,7 +340,7 @@ func TestEval_OPAAuditOnlyWithCache(t *testing.T) {
 
 func adminTestServer(t *testing.T, token string, eval *compositeEvaluator) *httptest.Server {
 	t.Helper()
-	return httptest.NewServer(adminMux(token, eval, eval.opa, eval.opaStore, "header"))
+	return httptest.NewServer(adminMux(token, eval, eval.opa, eval.opaStore, "header", nil))
 }
 
 func TestAdminAPI_HealthCheck(t *testing.T) {

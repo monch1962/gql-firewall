@@ -2,8 +2,10 @@ package tenant
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +31,11 @@ type claims struct {
 	TenantID  string `json:"tid"`
 	ExpiresAt int64  `json:"exp,omitempty"`
 	IssuedAt  int64  `json:"iat,omitempty"`
+	// KeyID makes every issued key distinct even when the same tenant is issued
+	// twice in the same second, which is what makes per-key revocation possible.
+	// Optional on verification so keys minted before it was introduced still
+	// work.
+	KeyID string `json:"jti,omitempty"`
 }
 
 // HMACResolver verifies keys of the form v1.<payload>.<mac>, where the MAC is
@@ -37,6 +44,7 @@ type HMACResolver struct {
 	secrets       [][]byte
 	allowUnsigned bool
 	skew          time.Duration
+	revoked       *RevocationSet
 	now           func() time.Time
 }
 
@@ -59,6 +67,7 @@ func newHMACResolver(opts Options) (Resolver, error) {
 		secrets:       secrets,
 		allowUnsigned: opts.AllowUnsigned,
 		skew:          opts.ClockSkew,
+		revoked:       opts.Revoked,
 		now:           now,
 	}, nil
 }
@@ -73,6 +82,16 @@ func (h *HMACResolver) Resolve(r *http.Request) (Identity, error) {
 	}
 	if key == "" {
 		return Identity{Source: SourceNone}, nil
+	}
+	// Revocation is checked before the signature: a revoked key must be refused
+	// even while its secret is still configured, so an incident does not wait on
+	// a rotation. Fingerprints only, so the set is not a credential store.
+	if h.revoked.Revoked(key) {
+		src := SourceHMAC
+		if !strings.HasPrefix(key, keyVersion+".") {
+			src = SourceHeader
+		}
+		return Identity{Source: src}, fmt.Errorf("%w: key fingerprint is revoked", ErrRevokedKey)
 	}
 	if !strings.HasPrefix(key, keyVersion+".") {
 		if h.allowUnsigned {
@@ -163,14 +182,26 @@ func IssueKey(tenantID string, secrets []string, ttl time.Duration, now time.Tim
 	if ttl != 0 {
 		c.ExpiresAt = now.Add(ttl).Unix()
 	}
-	payload, err := json.Marshal(c)
+	keyID, err := newKeyID()
 	if err != nil {
-		return "", fmt.Errorf("encoding claims: %w", err)
+		return "", fmt.Errorf("generating key ID: %w", err)
 	}
-	payloadSeg := base64.RawURLEncoding.EncodeToString(payload)
+	c.KeyID = keyID
+	if payload, err := json.Marshal(c); err != nil {
+		return "", fmt.Errorf("encoding claims: %w", err)
+	} else {
+		payloadSeg := base64.RawURLEncoding.EncodeToString(payload)
+		mac := hmac.New(sha256.New, []byte(secret))
+		mac.Write([]byte(keyVersion + "." + payloadSeg))
+		return keyVersion + "." + payloadSeg + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
+	}
+}
 
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(keyVersion + "." + payloadSeg))
-
-	return keyVersion + "." + payloadSeg + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
+// newKeyID returns a random 128-bit key identifier.
+func newKeyID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
 }
