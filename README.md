@@ -32,7 +32,7 @@ gql-firewall's OPA Rego policies (49 tests) cover 13 attack categories, with 127
 | 12 | **Persisted Query Bypass** — Dynamic queries in PQ-only mode | `require_persisted_queries` + hash validation | ✅ |
 | 13 | **Tenant Identity Spoofing** — forged tenant ID selects a policy set | HMAC-signed keys or IdP JWTs; unregistered tenants refused; `require_verified_tenant` gate | ✅ |
 
-### Red-Team Verified Transport Protection (134 attack simulation tests)
+### Red-Team Verified Transport Protection (201 attack simulation tests)
 
 All verified with TDD — tests written first, then defenses implemented.
 
@@ -181,6 +181,7 @@ All verified with TDD — tests written first, then defenses implemented.
 | `--jwt-audience` | `""` | Required `aud` value (empty = any audience) |
 | `--jwt-tenant-claim` | `tenant_id` | Claim carrying the tenant ID |
 | `--jwt-allow-no-expiry` | `false` | Accept JWTs without `exp` (not recommended) |
+| `--version` | — | Print the version and exit |
 | `--opa-cache-max-entries` | `10000` | Maximum cached OPA decisions (0 = default, negative = unlimited) |
 
 ### Upgrade notes (0.5.0)
@@ -229,6 +230,27 @@ behaviour change; the previous behaviour remains available via the noted flag.
 - **`--tenant-key-issue` exits after printing a key.** It does not start the
   server; combine it with `--tenant-key-ttl` to control lifetime.
 - No change for header mode or for deployments with no tenants registered.
+
+### Upgrade notes (0.7.0)
+
+- **Keys are individually revocable (R107).** Issued keys now carry a random
+  `jti`, so two keys minted for the same tenant are distinct — previously they
+  were byte-identical within the same second. Existing keys keep verifying.
+  Point `--tenant-key-revocations` at a file (create it empty: a missing file is
+  a startup error) to make revocations survive restarts, and use
+  `POST /admin/revocations` / `DELETE /admin/revocations/<fingerprint>` to retire
+  one key without rotating the secret for every client.
+- **New metric label value.** Revoked credentials are counted as
+  `tenant_identity_total{result="revoked"}`. Any alert that enumerates `result`
+  values should include it; a non-zero rate means a retired key is still in use.
+- **JWT tenant identity is available (R108).** `--tenant-mode=jwt` with
+  `--jwt-jwks` (file or URL) verifies IdP tokens — asymmetric algorithms only,
+  with `iss`/`aud`/`exp` checks enabled when configured. The JWKS is read at
+  startup, so key rotation is a restart.
+- **`mtls` remains unimplemented** and still fails closed at startup.
+- **The binary reports its own version.** `gql-firewall --version` prints
+  `gql-firewall <version>`; builds before 0.7.0 shipped R97–R106 without
+  bumping the constant, so they under-reported their contents.
 
 ### Security Features
 
@@ -585,14 +607,14 @@ Request Flow
 
 ```
 gql-firewall/
-├── cmd/server/main.go            # Entry point — wires everything together (+ test, 46 tests)
+├── cmd/server/main.go            # Entry point — wires everything together (+ test, 56 tests)
 ├── config/params.json             # Sample OPA parameters
 ├── internal/
-│   ├── parser/                    # GraphQL query analysis (135 tests, including Rust compat)
+│   ├── parser/                    # GraphQL query analysis (138 tests, including Rust compat)
 │   ├── opa/                       # OPA evaluator: sidecar, embedded, data store, input builder (63 tests)
 │   ├── metrics/                   # Prometheus instrumentation (11 tests)
-│   ├── proxy/                     # HTTP reverse proxy (177 tests, incl. rounds 1–18)
-│   ├── tenant/                    # Tenant identity resolvers (26 tests: header + HMAC)
+│   ├── proxy/                     # HTTP reverse proxy (180 tests, incl. rounds 1–20)
+│   ├── tenant/                    # Tenant identity: header/HMAC/JWT resolvers, revocation (56 tests)
 │   ├── ratelimit/                 # Token-bucket rate limiter (7 tests)
 │   ├── testutil/                  # Shared test helpers  
 │   └── integration/               # End-to-end pipeline tests (28 tests, including e2e HTTP tests)
@@ -607,10 +629,10 @@ gql-firewall/
 ## Test Suite
 
 ```
-Go:           496 test functions (596 including subtests)
-              server(46), tenant(26), parser(138), proxy(177), integration(28), opa(63), metrics(11), ratelimit(7)
+Go:           539 test functions (642 including subtests)
+              server(56), tenant(56), parser(138), proxy(180), integration(28), opa(63), metrics(11), ratelimit(7)
 OPA/Rego:     55 tests   — 13 attack categories, edge cases, combined rules, tenant assurance
-Total:        551 test functions (651 including subtests) — all passing
+Total:        594 test functions (697 including subtests) — all passing
 ```
 
 ### Dependency & toolchain hygiene

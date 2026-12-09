@@ -28,7 +28,12 @@ import (
 	"github.com/monch1962/gql-firewall/internal/tenant"
 )
 
-const version = "0.6.0"
+const version = "0.7.0"
+
+// versionString is what --version prints and what the admin API reports.
+func versionString() string {
+	return "gql-firewall " + version
+}
 
 // defaultOPAFailClosed selects the behaviour when the policy engine cannot be
 // reached: closed (block) is the secure default. Failing open means an
@@ -112,8 +117,16 @@ func main() {
 		jwtAudience     = flag.String("jwt-audience", "", "Required aud value for --tenant-mode=jwt (empty = accept any audience)")
 		jwtTenantClaim  = flag.String("jwt-tenant-claim", "tenant_id", "JWT claim carrying the tenant ID")
 		jwtAllowNoExp   = flag.Bool("jwt-allow-no-expiry", false, "Accept JWTs without an exp claim (not recommended: such tokens never expire)")
+		showVersion     = flag.Bool("version", false, "Print the version and exit")
 	)
 	flag.Parse()
+
+	// Report the version and exit: an operator must be able to confirm which
+	// build is running without reading the binary's metadata.
+	if *showVersion {
+		fmt.Println(versionString())
+		return
+	}
 
 	// Structured logging setup
 	var logHandler slog.Handler
