@@ -195,9 +195,16 @@ set instead of minting keys of its own:
   array). The tenant claim defaults to `tenant_id` and must be a canonical tenant
   identifier — a JWT signed by a trusted IdP still cannot smuggle
   `acme\ninjected` into logs and policy input.
-- **Rotation** happens by restarting with the new JWKS. The key set is loaded
-  once: a long-lived process keeps verifying with the keys it started with, so
-  restart (or roll) the sidecar when the IdP publishes new keys.
+- **Rotation** is automatic. The key set is re-read on an interval
+  (`--jwt-jwks-refresh`, default `15m`; `0` disables it) and swapped in
+  atomically, so a new `kid` starts verifying — and a retired one stops — without
+  a restart. A failed fetch, an empty document or one that breaks the load rules
+  leaves the previous keys in force: rotation can never disable verification, and
+  an IdP outage does not take authentication down with it. `POST
+  /admin/jwks/reload` forces an immediate refresh for a just-published key set.
+  Watch `gql_firewall_jwks_refresh_total{result}` and `gql_firewall_jwks_keys`:
+  a sustained `failure` rate means the verifier is trusting keys the issuer may
+  already have withdrawn.
 - **Revocation** works on the token string exactly as it does for HMAC keys
   (`POST /admin/revocations {"keys":["<token>"]}`), which is the only way to
   retire a JWT before its `exp`.

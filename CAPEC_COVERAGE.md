@@ -570,3 +570,21 @@ the R95 vulnerability with extra steps.
 **Residual scope:** the JWKS is loaded once at startup (rotation requires a
 restart; no background refresh), and `mtls` mode remains unimplemented — the last
 piece of the original six-hats plan that was deferred rather than dropped.
+
+## Round 21 (Phase 3b): JWKS Rotation Without Restart
+
+CAPEC-21 — *Exploitation of Trusted Identifiers*. Verification keys were read
+once at startup, so an IdP rotation — or an emergency retirement of a leaked
+signing key — could not take effect until the sidecar restarted. A long-running
+process kept trusting keys the issuer had already withdrawn, and the only
+operational workaround (a rolling restart) was also the moment an attacker would
+prefer.
+
+| ID | Vector | Class | Control | Test file |
+|---|---|---|---|---|
+| R109 | Retired JWKS signing keys stayed trusted for the process lifetime (rotation required a restart) | Trusted-identifier exploitation / stale trust | Interval refresh (`--jwt-jwks-refresh`, default 15m, 0 disables) with an atomic pointer swap so verification never locks or sees a torn set; refresh re-applies every startup rule, and a failed fetch or unusable document (empty/malformed/weak key) keeps the previous keys instead of disabling verification; `POST /admin/jwks/reload` for immediate pickup; `jwks_refresh_total{result}` and `jwks_keys` expose staleness and failure | internal/tenant/jwks_refresh_test.go, cmd/server/jwks_reload_test.go |
+
+**Residual scope:** the refresh interval bounds how long a retired key is still
+accepted (default 15 minutes); operators who need faster retirement should lower
+it, revoke the specific token fingerprints (R107), or drive
+`/admin/jwks/reload` from their IdP's rotation hook.

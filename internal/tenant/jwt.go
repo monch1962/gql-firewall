@@ -1,6 +1,8 @@
 package tenant
 
 import (
+	"bytes"
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -11,11 +13,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
+
+	"github.com/monch1962/gql-firewall/internal/metrics"
 )
 
 const (
@@ -264,10 +270,68 @@ func FetchJWKS(client *http.Client, rawURL string) ([]byte, error) {
 	return body, nil
 }
 
+// KeyCount reports how many verification keys are currently trusted.
+func (j *JWTResolver) KeyCount() int {
+	set := j.keys.Load()
+	if set == nil {
+		return 0
+	}
+	return len(set.keys)
+}
+
+// Refresh re-reads the JWKS from the configured source and swaps the key set.
+//
+// A failed fetch, or a document that does not parse into a usable set, leaves
+// the previous keys in force: rotation must not be able to disable verification,
+// and an issuer outage must not break authentication.
+func (j *JWTResolver) Refresh() error {
+	if j.source == nil {
+		return errors.New("no JWKS source configured for refresh")
+	}
+	doc, err := j.source()
+	if err != nil {
+		metrics.RecordJWKSRefresh(false, j.KeyCount())
+		return fmt.Errorf("fetching JWKS: %w", err)
+	}
+	set, err := LoadJWKS(bytes.NewReader(doc))
+	if err != nil {
+		metrics.RecordJWKSRefresh(false, j.KeyCount())
+		return err
+	}
+	j.keys.Store(set)
+	metrics.RecordJWKSRefresh(true, len(set.keys))
+	return nil
+}
+
+// StartAutoRefresh refreshes the key set on an interval until ctx is cancelled.
+// A non-positive interval disables the loop. Failures are logged and counted, and
+// deliberately do not stop the loop: the issuer coming back must heal the
+// verifier without a restart.
+func (j *JWTResolver) StartAutoRefresh(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		return
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := j.Refresh(); err != nil {
+				log.Printf("[JWKS] refresh failed, keeping the previous %d key(s): %v", j.KeyCount(), err)
+			}
+		}
+	}
+}
+
 // JWTResolver establishes tenant identity from a signed JWT in the
 // Authorization header.
 type JWTResolver struct {
-	keys       *jwkSet
+	// keys is swapped atomically on refresh, so verification never takes a lock
+	// and never observes a half-loaded set.
+	keys       atomic.Pointer[jwkSet]
+	source     func() ([]byte, error)
 	issuer     string
 	audience   string
 	claim      string
@@ -293,8 +357,8 @@ func newJWTResolver(opts Options) (Resolver, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &JWTResolver{
-		keys:       keys,
+	r := &JWTResolver{
+		source:     opts.JWKSSource,
 		issuer:     opts.Issuer,
 		audience:   opts.Audience,
 		claim:      claim,
@@ -302,7 +366,9 @@ func newJWTResolver(opts Options) (Resolver, error) {
 		skew:       opts.ClockSkew,
 		revoked:    opts.Revoked,
 		now:        now,
-	}, nil
+	}
+	r.keys.Store(keys)
+	return r, nil
 }
 
 // Resolve implements Resolver.
@@ -347,7 +413,7 @@ func (j *JWTResolver) verify(token string) (string, error) {
 		return "", fmt.Errorf("%w: algorithm %q is not accepted", ErrInvalidKey, header.Alg)
 	}
 
-	key, err := j.keys.pick(header.Kid)
+	key, err := j.keys.Load().pick(header.Kid)
 	if err != nil {
 		return "", err
 	}

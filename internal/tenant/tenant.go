@@ -68,6 +68,9 @@ type Options struct {
 	Revoked *RevocationSet
 	// JWKS is the raw JWK Set document trusted for tenant mode jwt.
 	JWKS []byte
+	// JWKSSource re-reads the JWKS document for background refresh. Nil disables
+	// refresh: the key set then stays exactly as loaded at startup.
+	JWKSSource func() ([]byte, error)
 	// Issuer, when set, is the only iss value accepted in a JWT.
 	Issuer string
 	// Audience, when set, must appear in a JWT's aud claim.

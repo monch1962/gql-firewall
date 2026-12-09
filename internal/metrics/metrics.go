@@ -66,7 +66,30 @@ var (
 		Name: "gql_firewall_tenant_identity_total",
 		Help: "Tenant identity resolutions, by trust source and result (present/absent)",
 	}, []string{"source", "result"})
+
+	// JWKSRefresh counts JWKS refresh attempts. A sustained failure rate means
+	// the verifier is still trusting keys the issuer may already have retired.
+	JWKSRefresh = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "gql_firewall_jwks_refresh_total",
+		Help: "JWKS refresh attempts, by result (success/failure)",
+	}, []string{"result"})
+
+	// JWKSKeys is the number of verification keys currently trusted.
+	JWKSKeys = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "gql_firewall_jwks_keys",
+		Help: "Verification keys currently loaded from the JWKS",
+	})
 )
+
+// RecordJWKSRefresh records the outcome of a JWKS refresh attempt.
+func RecordJWKSRefresh(ok bool, keys int) {
+	result := "failure"
+	if ok {
+		result = "success"
+	}
+	JWKSRefresh.WithLabelValues(result).Inc()
+	JWKSKeys.Set(float64(keys))
+}
 
 // ReasonLabel maps a rule reason to a bounded label value. Rule reasons can
 // embed attacker-supplied text (field names, operation names), so they must

@@ -117,6 +117,7 @@ func main() {
 		jwtAudience     = flag.String("jwt-audience", "", "Required aud value for --tenant-mode=jwt (empty = accept any audience)")
 		jwtTenantClaim  = flag.String("jwt-tenant-claim", "tenant_id", "JWT claim carrying the tenant ID")
 		jwtAllowNoExp   = flag.Bool("jwt-allow-no-expiry", false, "Accept JWTs without an exp claim (not recommended: such tokens never expire)")
+		jwksRefresh     = flag.Duration("jwt-jwks-refresh", 15*time.Minute, "How often to re-read the JWKS (0 disables background refresh)")
 		showVersion     = flag.Bool("version", false, "Print the version and exit")
 	)
 	flag.Parse()
@@ -202,6 +203,12 @@ func main() {
 		ClockSkew:     60 * time.Second,
 		Revoked:       revocations.set,
 		JWKS:          jwksDoc,
+		JWKSSource: func() ([]byte, error) {
+			if *jwksSource == "" {
+				return nil, fmt.Errorf("no JWKS source configured")
+			}
+			return loadJWKS(*jwksSource)
+		},
 		Issuer:        *jwtIssuer,
 		Audience:      *jwtAudience,
 		TenantClaim:   *jwtTenantClaim,
@@ -210,6 +217,19 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	// Background key rotation: the source is re-read on an interval and swapped
+	// in atomically. A failed refresh keeps the previous keys.
+	refreshCtx, stopRefresh := context.WithCancel(context.Background())
+	defer stopRefresh()
+	if jwtResolver, ok := resolver.(*tenant.JWTResolver); ok && *jwksRefresh > 0 {
+		go jwtResolver.StartAutoRefresh(refreshCtx, *jwksRefresh)
+		slog.Info("JWKS auto-refresh enabled", "source", *jwksSource, "interval", jwksRefresh.String())
+	}
+	var jwksReload func() error
+	if jwtResolver, ok := resolver.(*tenant.JWTResolver); ok {
+		jwksReload = jwtResolver.Refresh
+	}
+
 	if *tenantMode == "hmac" && *allowUnsigned {
 		slog.Warn("unsigned tenant keys are still accepted (migration mode); set --tenant-allow-unsigned=false once clients use signed keys")
 	}
@@ -299,7 +319,7 @@ func main() {
 
 	// Set up the admin API for live rule management
 	if *adminListenAddr != "" {
-		startAdminAPI(*adminListenAddr, *adminToken, evaluator, opaEval, opaStore, *tenantMode, revocations)
+		startAdminAPI(*adminListenAddr, *adminToken, evaluator, opaEval, opaStore, *tenantMode, revocations, jwksReload)
 	}
 
 	// Create the proxy handler with body size limit (H-6 fix)
@@ -379,6 +399,7 @@ func main() {
 		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 		<-sigCh
 		log.Println("shutting down gracefully...")
+		stopRefresh()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := server.Shutdown(ctx); err != nil {
@@ -479,11 +500,14 @@ func requireAdminAuth(expectedToken string, next http.HandlerFunc) http.HandlerF
 }
 
 // adminMux creates the admin API HTTP mux with all handlers configured.
-func adminMux(token string, eval *compositeEvaluator, opaEval opa.Evaluator, store *opa.DataStore, tenantMode string, revocations *revocationStore) *http.ServeMux {
+func adminMux(token string, eval *compositeEvaluator, opaEval opa.Evaluator, store *opa.DataStore, tenantMode string, revocations *revocationStore, jwksReload func() error) *http.ServeMux {
 	mux := http.NewServeMux()
 
 	if revocations != nil {
 		revocations.registerRoutes(mux, token)
+	}
+	if jwksReload != nil {
+		mux.HandleFunc("/admin/jwks/reload", jwksReloadHandler(token, jwksReload))
 	}
 
 	mux.HandleFunc("/admin/rules", requireAdminAuth(token, func(w http.ResponseWriter, r *http.Request) {
@@ -583,8 +607,8 @@ func adminMux(token string, eval *compositeEvaluator, opaEval opa.Evaluator, sto
 }
 
 // startAdminAPI starts the admin HTTP server for live rule management.
-func startAdminAPI(addr, token string, eval *compositeEvaluator, opaEval opa.Evaluator, store *opa.DataStore, tenantMode string, revocations *revocationStore) {
-	mux := adminMux(token, eval, opaEval, store, tenantMode, revocations)
+func startAdminAPI(addr, token string, eval *compositeEvaluator, opaEval opa.Evaluator, store *opa.DataStore, tenantMode string, revocations *revocationStore, jwksReload func() error) {
+	mux := adminMux(token, eval, opaEval, store, tenantMode, revocations, jwksReload)
 	adminServer := &http.Server{
 		Addr:              addr,
 		Handler:           mux,
