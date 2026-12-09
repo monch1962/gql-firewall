@@ -32,7 +32,7 @@ gql-firewall's OPA Rego policies (49 tests) cover 13 attack categories, with 127
 | 12 | **Persisted Query Bypass** — Dynamic queries in PQ-only mode | `require_persisted_queries` + hash validation | ✅ |
 | 13 | **Tenant Identity Spoofing** — forged tenant ID selects a policy set | HMAC-signed keys, IdP JWTs or mTLS client certificates; unregistered tenants refused; `require_verified_tenant` gate | ✅ |
 
-### Red-Team Verified Transport Protection (201 attack simulation tests)
+### Red-Team Verified Transport Protection (202 attack simulation tests)
 
 All verified with TDD — tests written first, then defenses implemented.
 
@@ -261,6 +261,16 @@ behaviour change; the previous behaviour remains available via the noted flag.
   listener cannot turn a client certificate into an unverified claim. Client
   certificates are revocable through the same fingerprint set as keys and tokens
   (SHA-256 of the DER).
+- **JWKS keys now rotate in the background (R109).** Existing `--tenant-mode=jwt`
+  deployments start re-reading their JWKS every 15 minutes; a failed refresh
+  keeps the previous keys, so the only visible change is a log line and the new
+  `jwks_refresh_total`/`jwks_keys` metrics. Set `--jwt-jwks-refresh=0` to keep the
+  previous load-once behaviour, or drive `POST /admin/jwks/reload` from your
+  IdP's rotation hook.
+- **mTLS tenant identity is available (R110).** `--tenant-mode=mtls` requires
+  `--tls-cert`, `--tls-key` and `--tls-client-ca`, and forces
+  `RequireAndVerifyClientCert`. Tenant comes from `--mtls-tenant-source`
+  (`cn`/`san-dns`/`san-uri`). Certificates are revocable by DER fingerprint.
 - **The binary reports its own version.** `gql-firewall --version` prints
   `gql-firewall <version>`; builds before 0.7.0 shipped R97–R106 without
   bumping the constant, so they under-reported their contents.
@@ -620,14 +630,14 @@ Request Flow
 
 ```
 gql-firewall/
-├── cmd/server/main.go            # Entry point — wires everything together (+ test, 56 tests)
+├── cmd/server/main.go            # Entry point — wires everything together (+ test, 63 tests)
 ├── config/params.json             # Sample OPA parameters
 ├── internal/
 │   ├── parser/                    # GraphQL query analysis (138 tests, including Rust compat)
 │   ├── opa/                       # OPA evaluator: sidecar, embedded, data store, input builder (63 tests)
 │   ├── metrics/                   # Prometheus instrumentation (11 tests)
-│   ├── proxy/                     # HTTP reverse proxy (180 tests, incl. rounds 1–20)
-│   ├── tenant/                    # Tenant identity: header/HMAC/JWT resolvers, revocation (56 tests)
+│   ├── proxy/                     # HTTP reverse proxy (181 tests, incl. rounds 1–22)
+│   ├── tenant/                    # Tenant identity: header/HMAC/JWT/mTLS, revocation (70 tests)
 │   ├── ratelimit/                 # Token-bucket rate limiter (7 tests)
 │   ├── testutil/                  # Shared test helpers  
 │   └── integration/               # End-to-end pipeline tests (28 tests, including e2e HTTP tests)
@@ -642,10 +652,10 @@ gql-firewall/
 ## Test Suite
 
 ```
-Go:           539 test functions (642 including subtests)
-              server(56), tenant(56), parser(138), proxy(180), integration(28), opa(63), metrics(11), ratelimit(7)
+Go:           561 test functions (664 including subtests)
+              server(63), tenant(70), parser(138), proxy(181), integration(28), opa(63), metrics(11), ratelimit(7)
 OPA/Rego:     55 tests   — 13 attack categories, edge cases, combined rules, tenant assurance
-Total:        594 test functions (697 including subtests) — all passing
+Total:        616 test functions (719 including subtests) — all passing
 ```
 
 ### Dependency & toolchain hygiene

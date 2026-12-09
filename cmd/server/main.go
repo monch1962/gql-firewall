@@ -29,7 +29,7 @@ import (
 	"github.com/monch1962/gql-firewall/internal/tenant"
 )
 
-const version = "0.7.0"
+const version = "0.8.0"
 
 // versionString is what --version prints and what the admin API reports.
 func versionString() string {
