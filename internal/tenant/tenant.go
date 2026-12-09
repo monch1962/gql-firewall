@@ -23,6 +23,9 @@ const (
 	// SourceHMAC means the tenant was carried in a key signed by this firewall
 	// and verified against a configured secret.
 	SourceHMAC Source = "hmac"
+	// SourceJWT means the tenant was carried in a JWT whose signature, issuer,
+	// audience and expiry were verified against configured keys.
+	SourceJWT Source = "jwt"
 	// SourceNone means no tenant identity was presented.
 	SourceNone Source = "none"
 )
@@ -63,6 +66,17 @@ type Options struct {
 	// Revoked, when non-nil, refuses keys whose fingerprint was revoked. Checked
 	// before the signature so emergency revocation needs no secret rotation.
 	Revoked *RevocationSet
+	// JWKS is the raw JWK Set document trusted for tenant mode jwt.
+	JWKS []byte
+	// Issuer, when set, is the only iss value accepted in a JWT.
+	Issuer string
+	// Audience, when set, must appear in a JWT's aud claim.
+	Audience string
+	// TenantClaim names the JWT claim carrying the tenant ID (default tenant_id).
+	TenantClaim string
+	// AllowNoExpiry accepts JWTs without an exp claim. Off by default: a token
+	// that never expires cannot be retired by time, only by revocation.
+	AllowNoExpiry bool
 	// Now overrides the clock (tests only).
 	Now func() time.Time
 }
@@ -135,8 +149,10 @@ func ResolverFor(mode string, opts Options) (Resolver, error) {
 		return HeaderResolver{}, nil
 	case "hmac":
 		return newHMACResolver(opts)
+	case "jwt":
+		return newJWTResolver(opts)
 	default:
-		return nil, fmt.Errorf("tenant mode %q is not implemented (available: header, hmac; jwt and mtls are planned)", mode)
+		return nil, fmt.Errorf("tenant mode %q is not implemented (available: header, hmac, jwt; mtls is planned)", mode)
 	}
 }
 

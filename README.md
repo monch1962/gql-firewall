@@ -30,7 +30,7 @@ gql-firewall's OPA Rego policies (49 tests) cover 13 attack categories, with 127
 | 10 | **Fragment Explosion** — `... on Type` across many unions | `max_fragment_spreads: 15` | ✅ |
 | 11 | **Query Cost** — Cheap-to-parse, expensive-to-execute queries | `depth × field_count ≤ 50` budget | ✅ |
 | 12 | **Persisted Query Bypass** — Dynamic queries in PQ-only mode | `require_persisted_queries` + hash validation | ✅ |
-| 13 | **Tenant Identity Spoofing** — forged tenant ID selects a policy set | HMAC-signed keys; unregistered tenants refused; `require_verified_tenant` gate | ✅ |
+| 13 | **Tenant Identity Spoofing** — forged tenant ID selects a policy set | HMAC-signed keys or IdP JWTs; unregistered tenants refused; `require_verified_tenant` gate | ✅ |
 
 ### Red-Team Verified Transport Protection (134 attack simulation tests)
 
@@ -140,6 +140,7 @@ All verified with TDD — tests written first, then defenses implemented.
 | **R105** | **Alias hid the field from every name-based rule** (`s:__schema`, `t:__type(name:"Query")` and `u:user { p:password }` all forwarded `200` with the upstream called while the unaliased forms returned `403`: the parser recorded the *response key* in `field_paths`, so the introspection deny, the field blocklist and the schema validator never saw the real field — a one-character rename defeated them) | `field_paths` is built from the field the server resolves, not the alias, so introspection/blocklist/allowlist/schema rules match regardless of aliasing; aliases still count toward `field_count` and the AST node budget, so alias bombs stay bounded. Verified live: every aliased form now returns `403` with the upstream never reached | ✅ |
 | **R106** | **Empty parameter set meant "no limits"** (embedded mode started with `--opa-embed` but no `--opa-params` left `input.params` empty, so every shape rule — depth, field count, cost, directives, batch, lists, fragment spreads, persisted queries — was inert. A depth-500 query and a 200-alias query forwarded `200` unexamined while the README advertised depth 10 / 100 fields. Tests asserting "allowed when param not set" encoded the bug) | The policy resolves each parameter through a `param()` helper with the documented secure defaults, so an absent key falls back to the documented limit while an explicit `false`/`0`/`[]` still overrides. Works for both embedded mode and a data-less OPA sidecar; the tests that asserted fail-open behaviour were flipped, and live probes confirm depth-50 to depth-500, 200 aliases and oversized cost are all rejected `400`/`403` with realistic traffic still forwarding | ✅ |
 | **R107** | **Retiring one leaked key meant rotating the secret for everyone** (revocation did not exist: a leaked signed key could only be retired by rotating the shared secret and reissuing keys to *every* client of that tenant, or by waiting for its `exp`. Worse, two keys minted for the same tenant in the same second were byte-identical, so "revoke this one" could not even be expressed) | Every issued key carries a random 128-bit `jti`, so keys are distinct and individually addressable. The firewall keeps a bounded set of SHA-256 key **fingerprints** (never raw keys), checked *before* the MAC so a revoked key is refused while its secret stays valid and sibling keys keep working. Admin API revokes by fingerprint (preferred) or raw key with an optional TTL, `DELETE` restores, edits on disk take effect via reload, and the set persists to a `0600` file that must exist at startup; lapsed revocations are reclaimed when the set fills | ✅ |
+| **R108** | **JWT mode (tenant identity from an IdP)** (not implemented: a JWT-shaped credential in `Authorization` was simply an unparseable `X-API-Key`, so deployments with an existing IdP had no way to use it, and the obvious hand-rolled workaround — trusting an unverified claim — reinstates R95) | `--tenant-mode=jwt` verifies the token against a JWKS (file or http(s), 5 s timeout, 1 MB cap, no redirects) with an algorithm allowlist that excludes `HS*` and `none`, requires the header `alg` to match the key type and any `kid`-declared `alg`, and checks `exp` (required unless explicitly waived), `nbf`, `iss` and `aud` (string or array) before reading the tenant claim. Keys are strength-checked (RSA ≥ 2048 bits, EC points on-curve, Ed25519 32 bytes), duplicate `kid`s and unlabelled multi-key sets fail at startup, and the claim must be a canonical tenant ID. Tokens are revocable through the R107 fingerprint set | ✅ |
 
 ## CLI Flags
 
@@ -175,6 +176,11 @@ All verified with TDD — tests written first, then defenses implemented.
 | `--tenant-key-ttl` | `720h` | Lifetime for `--tenant-key-issue` (0 = no expiry) |
 | `--tenant-key-revocations` | `""` | Revoked-key fingerprint file; must exist (may be empty) |
 | `--tenant-key-revocations-max` | `100000` | Maximum revoked key fingerprints held in memory |
+| `--jwt-jwks` | `""` | JWKS document for `--tenant-mode=jwt`: file path or http(s) URL |
+| `--jwt-issuer` | `""` | Required `iss` claim (empty = any issuer) |
+| `--jwt-audience` | `""` | Required `aud` value (empty = any audience) |
+| `--jwt-tenant-claim` | `tenant_id` | Claim carrying the tenant ID |
+| `--jwt-allow-no-expiry` | `false` | Accept JWTs without `exp` (not recommended) |
 | `--opa-cache-max-entries` | `10000` | Maximum cached OPA decisions (0 = default, negative = unlimited) |
 
 ### Upgrade notes (0.5.0)
@@ -261,7 +267,8 @@ firewall is explicit about whether that identity is **proven** or merely
 |---|---|---|
 | `header` (default) | Asserted — parsed from `X-API-Key`, not verified | A trusted gateway authenticates the caller and strips inbound `X-API-Key` |
 | `hmac` | Verified — HMAC-SHA256 signature checked against a configured secret | Any deployment with tenant-specific policy and no mTLS/JWT infrastructure |
-| `jwt` / `mtls` | Verified | Planned; requesting an unavailable mode fails at startup |
+| `jwt` | Verified — JWT signature checked against a JWKS, plus `iss`/`aud`/`exp` | An IdP already issues tokens that carry the tenant as a claim |
+| `mtls` | Verified | Planned; requesting an unavailable mode fails at startup |
 
 Issue and rotate keys with the binary itself:
 

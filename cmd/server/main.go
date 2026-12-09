@@ -107,6 +107,11 @@ func main() {
 		issueTTL        = flag.Duration("tenant-key-ttl", 720*time.Hour, "Lifetime for --tenant-key-issue (0 = no expiry)")
 		revocationFile  = flag.String("tenant-key-revocations", "", "Path to a revoked-key fingerprint file (created empty; required to exist)")
 		revocationMax   = flag.Int("tenant-key-revocations-max", tenant.DefaultMaxRevocations, "Maximum revoked key fingerprints held in memory")
+		jwksSource      = flag.String("jwt-jwks", "", "JWKS document for --tenant-mode=jwt: a file path or an http(s) URL")
+		jwtIssuer       = flag.String("jwt-issuer", "", "Required iss claim for --tenant-mode=jwt (empty = accept any issuer)")
+		jwtAudience     = flag.String("jwt-audience", "", "Required aud value for --tenant-mode=jwt (empty = accept any audience)")
+		jwtTenantClaim  = flag.String("jwt-tenant-claim", "tenant_id", "JWT claim carrying the tenant ID")
+		jwtAllowNoExp   = flag.Bool("jwt-allow-no-expiry", false, "Accept JWTs without an exp claim (not recommended: such tokens never expire)")
 	)
 	flag.Parse()
 
@@ -163,11 +168,31 @@ func main() {
 		log.Fatal(err)
 	}
 
+	var jwksDoc []byte
+	if *tenantMode == "jwt" {
+		if *jwksSource == "" {
+			log.Fatal("--tenant-mode=jwt requires --jwt-jwks (a JWKS file path or https URL)")
+		}
+		var err error
+		jwksDoc, err = loadJWKS(*jwksSource)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if *tenantKeySecret != "" {
+			slog.Warn("--tenant-key-secret is ignored in jwt mode")
+		}
+	}
+
 	resolver, err := tenant.ResolverFor(*tenantMode, tenant.Options{
 		Secrets:       tenantSecrets(*tenantKeySecret),
 		AllowUnsigned: *allowUnsigned,
 		ClockSkew:     60 * time.Second,
 		Revoked:       revocations.set,
+		JWKS:          jwksDoc,
+		Issuer:        *jwtIssuer,
+		Audience:      *jwtAudience,
+		TenantClaim:   *jwtTenantClaim,
+		AllowNoExpiry: *jwtAllowNoExp,
 	})
 	if err != nil {
 		log.Fatal(err)

@@ -11,10 +11,11 @@ three-stage migration from header mode to verified keys.
 |---|---|---|---|
 | `header` (default) | `X-API-Key` prefix | Asserted, not verified | Only for deployments behind a trusted gateway that authenticates the caller and strips inbound `X-API-Key` |
 | `hmac` | Signed key, verified against `--tenant-key-secret` | Verified | Key format below; expired or forged keys get `401` |
-| `jwt`, `mtls` | — | — | Not implemented; requesting them fails at startup |
+| `jwt` | JWT in `Authorization: Bearer`, verified against a JWKS | Verified | RS/PS/ES/EdDSA only; issuer, audience and expiry checked |
+| `mtls` | — | — | Not implemented; requesting it fails at startup |
 
 Whichever mode is active, the OPA input carries `tenant_identity_source`
-(`header` / `hmac` / `none`) and `tenant_known`, so policy can refuse asserted
+(`header` / `hmac` / `jwt` / `none`) and `tenant_known`, so policy can refuse asserted
 identities today:
 
 ```rego
@@ -161,9 +162,49 @@ File format, one entry per line:
 <64 hex chars>,<unix timestamp>   # temporary revocation
 ```
 
-Revocation applies only in verified modes (`hmac`, and `jwt` once available): an
-identity you cannot verify cannot meaningfully be revoked. In `header` mode the
-flag is ignored and startup warns.
+Revocation applies only in verified modes (`hmac` and `jwt`): an identity you
+cannot verify cannot meaningfully be revoked. In `header` mode the flag is
+ignored and startup warns.
+
+## JWT mode
+
+When the identity provider already issues tokens, point the firewall at its key
+set instead of minting keys of its own:
+
+```bash
+./gql-firewall \
+  --tenant-mode=jwt \
+  --jwt-jwks https://idp.example.com/.well-known/jwks.json \
+  --jwt-issuer https://idp.example.com \
+  --jwt-audience gql-firewall \
+  --jwt-tenant-claim tenant_id
+```
+
+- **Algorithms** are an allowlist: `RS256/384/512`, `PS256/384/512`,
+  `ES256/384/512`, `EdDSA`. Symmetric algorithms (`HS*`) are refused even when a
+  key exists, because accepting them alongside asymmetric keys is the classic
+  key-confusion attack (`alg: none` is refused for the same reason). The token's
+  `alg` must also match the key type, so an EC key cannot be used to verify an
+  `RS256` header.
+- **Keys** come from a JWKS document, either a local file or an `http(s)` URL
+  fetched at startup (5 s timeout, 1 MB cap, redirects not followed). RSA moduli
+  under 2048 bits, EC points that are not on the configured curve, duplicate
+  `kid`s, and multi-key sets with an unlabelled key are all startup errors.
+- **Claims**: `exp` is required unless `--jwt-allow-no-expiry` is set, `nbf` is
+  honoured, `iss`/`aud` must match when configured (`aud` may be a string or an
+  array). The tenant claim defaults to `tenant_id` and must be a canonical tenant
+  identifier — a JWT signed by a trusted IdP still cannot smuggle
+  `acme\ninjected` into logs and policy input.
+- **Rotation** happens by restarting with the new JWKS. The key set is loaded
+  once: a long-lived process keeps verifying with the keys it started with, so
+  restart (or roll) the sidecar when the IdP publishes new keys.
+- **Revocation** works on the token string exactly as it does for HMAC keys
+  (`POST /admin/revocations {"keys":["<token>"]}`), which is the only way to
+  retire a JWT before its `exp`.
+- `--tenant-mode=jwt` ignores `--tenant-key-secret` (a warning is logged).
+
+Choose `jwt` when an IdP is already in place and the tenant maps to a claim;
+choose `hmac` when you need keys this firewall can mint and revoke itself.
 
 ## Responses
 

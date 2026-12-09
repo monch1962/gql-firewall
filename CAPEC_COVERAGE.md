@@ -554,3 +554,19 @@ byte-identical, so a single key could not be identified at all.
 **Residual scope:** revocation covers `hmac` mode; `jwt` will reuse the same set
 once that resolver lands, and `header` mode cannot revoke an unverified claim
 (startup warns if a revocation file is configured with header mode).
+
+## Round 20 (Phase 3): JWT Tenant Identity
+
+CAPEC-21 — *Exploitation of Trusted Identifiers*, paired with CAPEC-115 —
+*Authentication Bypass*. Deployments with an existing IdP had no verified path:
+a JWT sent as a credential was just an unparseable `X-API-Key`, so the tempting
+workaround was to read a claim without checking the signature — which reinstates
+the R95 vulnerability with extra steps.
+
+| ID | Vector | Class | Control | Test file |
+|---|---|---|---|---|
+| R108 | JWT tenant identity was unimplemented; the naive workaround (trusting an unsigned claim) would restore identity spoofing | Trusted-identifier exploitation / authentication bypass | `--tenant-mode=jwt` verifies against a JWKS with an **allowlist** of asymmetric algorithms (no `HS*`, no `none`), header `alg` must match the key type and any `kid`-declared `alg`, signature is checked before the payload is parsed, then `exp` (required by default), `nbf`, `iss` and `aud` (string or array) are enforced and the tenant claim must be canonical. Key material is validated at load: RSA ≥ 2048 bits, EC point on-curve, Ed25519 length, duplicate `kid`s and unlabelled multi-key sets refused, 100-key / 1 MB / no-redirect / 5 s bounds on fetching. Tokens are revocable via R107 | internal/tenant/jwt_test.go, internal/proxy/attack_jwt_test.go |
+
+**Residual scope:** the JWKS is loaded once at startup (rotation requires a
+restart; no background refresh), and `mtls` mode remains unimplemented — the last
+piece of the original six-hats plan that was deferred rather than dropped.
