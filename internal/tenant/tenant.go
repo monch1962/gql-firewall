@@ -7,6 +7,7 @@
 package tenant
 
 import (
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net/http"
@@ -26,6 +27,9 @@ const (
 	// SourceJWT means the tenant was carried in a JWT whose signature, issuer,
 	// audience and expiry were verified against configured keys.
 	SourceJWT Source = "jwt"
+	// SourceMTLS means the tenant was derived from a TLS client certificate whose
+	// chain was verified against the configured client CA pool.
+	SourceMTLS Source = "mtls"
 	// SourceNone means no tenant identity was presented.
 	SourceNone Source = "none"
 )
@@ -80,6 +84,12 @@ type Options struct {
 	// AllowNoExpiry accepts JWTs without an exp claim. Off by default: a token
 	// that never expires cannot be retired by time, only by revocation.
 	AllowNoExpiry bool
+	// ClientCAs is the pool of trusted client certificate authorities. Required
+	// for tenant mode mtls, where the resolver re-verifies every chain.
+	ClientCAs *x509.CertPool
+	// MTLSSource selects which part of the client certificate names the tenant:
+	// cn (default), san-dns or san-uri.
+	MTLSSource string
 	// Now overrides the clock (tests only).
 	Now func() time.Time
 }
@@ -154,8 +164,10 @@ func ResolverFor(mode string, opts Options) (Resolver, error) {
 		return newHMACResolver(opts)
 	case "jwt":
 		return newJWTResolver(opts)
+	case "mtls", "mTLS":
+		return newMTLSResolver(opts)
 	default:
-		return nil, fmt.Errorf("tenant mode %q is not implemented (available: header, hmac, jwt; mtls is planned)", mode)
+		return nil, fmt.Errorf("tenant mode %q is not implemented (available: header, hmac, jwt, mtls)", mode)
 	}
 }
 

@@ -71,13 +71,16 @@ func KeyFingerprint(key string) [sha256.Size]byte {
 // Revoked reports whether key is currently revoked. A nil set revokes nothing,
 // so callers need not branch on configuration.
 func (s *RevocationSet) Revoked(key string) bool {
-	if s == nil {
+	return s.RevokedFingerprint(KeyFingerprint(key))
+}
+
+// RevokedFingerprint reports whether a raw fingerprint is currently revoked. It
+// lets callers that already hold a digest (a TLS certificate's DER hash, say)
+// use the same set as keys and tokens.
+func (s *RevocationSet) RevokedFingerprint(fp [sha256.Size]byte) bool {
+	if s == nil || s.max == 0 {
 		return false
 	}
-	if s.max == 0 {
-		return false
-	}
-	fp := KeyFingerprint(key)
 	s.mu.RLock()
 	exp, ok := s.entries[fp]
 	s.mu.RUnlock()

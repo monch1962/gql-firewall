@@ -30,7 +30,7 @@ gql-firewall's OPA Rego policies (49 tests) cover 13 attack categories, with 127
 | 10 | **Fragment Explosion** — `... on Type` across many unions | `max_fragment_spreads: 15` | ✅ |
 | 11 | **Query Cost** — Cheap-to-parse, expensive-to-execute queries | `depth × field_count ≤ 50` budget | ✅ |
 | 12 | **Persisted Query Bypass** — Dynamic queries in PQ-only mode | `require_persisted_queries` + hash validation | ✅ |
-| 13 | **Tenant Identity Spoofing** — forged tenant ID selects a policy set | HMAC-signed keys or IdP JWTs; unregistered tenants refused; `require_verified_tenant` gate | ✅ |
+| 13 | **Tenant Identity Spoofing** — forged tenant ID selects a policy set | HMAC-signed keys, IdP JWTs or mTLS client certificates; unregistered tenants refused; `require_verified_tenant` gate | ✅ |
 
 ### Red-Team Verified Transport Protection (201 attack simulation tests)
 
@@ -142,6 +142,7 @@ All verified with TDD — tests written first, then defenses implemented.
 | **R107** | **Retiring one leaked key meant rotating the secret for everyone** (revocation did not exist: a leaked signed key could only be retired by rotating the shared secret and reissuing keys to *every* client of that tenant, or by waiting for its `exp`. Worse, two keys minted for the same tenant in the same second were byte-identical, so "revoke this one" could not even be expressed) | Every issued key carries a random 128-bit `jti`, so keys are distinct and individually addressable. The firewall keeps a bounded set of SHA-256 key **fingerprints** (never raw keys), checked *before* the MAC so a revoked key is refused while its secret stays valid and sibling keys keep working. Admin API revokes by fingerprint (preferred) or raw key with an optional TTL, `DELETE` restores, edits on disk take effect via reload, and the set persists to a `0600` file that must exist at startup; lapsed revocations are reclaimed when the set fills | ✅ |
 | **R108** | **JWT mode (tenant identity from an IdP)** (not implemented: a JWT-shaped credential in `Authorization` was simply an unparseable `X-API-Key`, so deployments with an existing IdP had no way to use it, and the obvious hand-rolled workaround — trusting an unverified claim — reinstates R95) | `--tenant-mode=jwt` verifies the token against a JWKS (file or http(s), 5 s timeout, 1 MB cap, no redirects) with an algorithm allowlist that excludes `HS*` and `none`, requires the header `alg` to match the key type and any `kid`-declared `alg`, and checks `exp` (required unless explicitly waived), `nbf`, `iss` and `aud` (string or array) before reading the tenant claim. Keys are strength-checked (RSA ≥ 2048 bits, EC points on-curve, Ed25519 32 bytes), duplicate `kid`s and unlabelled multi-key sets fail at startup, and the claim must be a canonical tenant ID. Tokens are revocable through the R107 fingerprint set | ✅ |
 | **R109** | **Retired signing keys stayed trusted until a restart** (the JWKS was read once at startup, so every IdP key rotation — and every emergency key retirement — needed a sidecar restart; a process that had been up for weeks kept accepting tokens signed by a key the IdP had already withdrawn) | The key set is re-read on an interval (`--jwt-jwks-refresh`, default 15m) and swapped in atomically, so verification never locks or observes a half-loaded set; a failed fetch or a document that parses into an unusable set (empty, malformed, weak key) leaves the previous keys in force rather than disabling verification. `POST /admin/jwks/reload` forces an immediate refresh, and `jwks_refresh_total{result}` plus `jwks_keys` make staleness observable | ✅ |
+| **R110** | **mTLS tenant identity** (unimplemented, so service-to-service deployments that already hold client certificates had no way to name a tenant; deriving it from a certificate without pinning a CA would repeat R95 at the transport layer) | `--tenant-mode=mtls` with `--tls-client-ca` forces the listener to `RequireAndVerifyClientCert` **and** re-verifies each chain in the resolver against the CA pool with `ExtKeyUsageClientAuth`, so a listener configured to accept any certificate cannot mint an identity (a rogue CA presenting the *same* CN is refused at handshake). The tenant comes from CN, DNS SAN or the last segment of a URI SAN, must be canonical, and is revocable by the SHA-256 of the certificate DER. Plaintext or certificate-less requests are `401`, never anonymous | ✅ |
 
 ## CLI Flags
 
@@ -183,6 +184,9 @@ All verified with TDD — tests written first, then defenses implemented.
 | `--jwt-tenant-claim` | `tenant_id` | Claim carrying the tenant ID |
 | `--jwt-allow-no-expiry` | `false` | Accept JWTs without `exp` (not recommended) |
 | `--jwt-jwks-refresh` | `15m` | How often to re-read the JWKS (0 disables background refresh) |
+| `--tls-client-ca` | `""` | PEM bundle of trusted client CAs (enables client certificate checks) |
+| `--tls-client-auth` | `none` | Client certificate mode: `none`, `request` or `require` (`mtls` mode forces `require`) |
+| `--mtls-tenant-source` | `cn` | Where the tenant ID lives in the client certificate: `cn`, `san-dns`, `san-uri` |
 | `--version` | — | Print the version and exit |
 | `--opa-cache-max-entries` | `10000` | Maximum cached OPA decisions (0 = default, negative = unlimited) |
 
@@ -217,7 +221,7 @@ behaviour change; the previous behaviour remains available via the noted flag.
 - **This release does not yet verify tenant identity.** `header` mode is an
   assertion for deployments behind an authenticating gateway; requesting an
   unimplemented verified mode fails at startup. `hmac` arrived in 0.6.0;
-  `jwt` and `mtls` remain planned.
+  `mtls` arrived in 0.8.0.
 
 ### Upgrade notes (0.6.0)
 
@@ -249,7 +253,14 @@ behaviour change; the previous behaviour remains available via the noted flag.
   `--jwt-jwks` (file or URL) verifies IdP tokens — asymmetric algorithms only,
   with `iss`/`aud`/`exp` checks enabled when configured. The JWKS is read at
   startup, so key rotation is a restart.
-- **`mtls` remains unimplemented** and still fails closed at startup.
+- **mTLS tenant identity is available (R110).** `--tenant-mode=mtls` with
+  `--tls-cert`/`--tls-key` and `--tls-client-ca` derives the tenant from the
+  client certificate (`--mtls-tenant-source`: `cn`, `san-dns`, `san-uri`). The
+  listener is forced to `RequireAndVerifyClientCert`, and the resolver
+  additionally verifies each chain against the CA pool, so a misconfigured
+  listener cannot turn a client certificate into an unverified claim. Client
+  certificates are revocable through the same fingerprint set as keys and tokens
+  (SHA-256 of the DER).
 - **The binary reports its own version.** `gql-firewall --version` prints
   `gql-firewall <version>`; builds before 0.7.0 shipped R97–R106 without
   bumping the constant, so they under-reported their contents.
@@ -292,7 +303,7 @@ firewall is explicit about whether that identity is **proven** or merely
 | `header` (default) | Asserted — parsed from `X-API-Key`, not verified | A trusted gateway authenticates the caller and strips inbound `X-API-Key` |
 | `hmac` | Verified — HMAC-SHA256 signature checked against a configured secret | Any deployment with tenant-specific policy and no mTLS/JWT infrastructure |
 | `jwt` | Verified — JWT signature checked against a JWKS, plus `iss`/`aud`/`exp` | An IdP already issues tokens that carry the tenant as a claim; keys rotate without a restart |
-| `mtls` | Verified | Planned; requesting an unavailable mode fails at startup |
+| `mtls` | Verified — TLS client certificate chain checked against `--tls-client-ca` | Service-to-service traffic where the mesh or gateway already issues client certificates |
 
 Issue and rotate keys with the binary itself:
 

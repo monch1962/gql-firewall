@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/x509"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -118,6 +119,9 @@ func main() {
 		jwtTenantClaim  = flag.String("jwt-tenant-claim", "tenant_id", "JWT claim carrying the tenant ID")
 		jwtAllowNoExp   = flag.Bool("jwt-allow-no-expiry", false, "Accept JWTs without an exp claim (not recommended: such tokens never expire)")
 		jwksRefresh     = flag.Duration("jwt-jwks-refresh", 15*time.Minute, "How often to re-read the JWKS (0 disables background refresh)")
+		tlsClientCA     = flag.String("tls-client-ca", "", "PEM bundle of trusted client CAs (enables client certificate checks)")
+		tlsClientAuth   = flag.String("tls-client-auth", "none", "Client certificate mode: none, request or require")
+		mtlsSource      = flag.String("mtls-tenant-source", "cn", "Where the tenant ID lives in the client certificate: cn, san-dns or san-uri")
 		showVersion     = flag.Bool("version", false, "Print the version and exit")
 	)
 	flag.Parse()
@@ -177,6 +181,15 @@ func main() {
 		log.Fatal(err)
 	}
 
+	tlsConfig, err := buildTLSConfig(*tlsCert, *tlsKey, *tlsClientCA, *tlsClientAuth, *tenantMode)
+	if err != nil {
+		log.Fatal(err)
+	}
+	var clientCAs *x509.CertPool
+	if tlsConfig != nil {
+		clientCAs = tlsConfig.ClientCAs
+	}
+
 	revocations, err := newRevocationStore(*revocationMax, *revocationFile)
 	if err != nil {
 		log.Fatal(err)
@@ -213,6 +226,8 @@ func main() {
 		Audience:      *jwtAudience,
 		TenantClaim:   *jwtTenantClaim,
 		AllowNoExpiry: *jwtAllowNoExp,
+		ClientCAs:     clientCAs,
+		MTLSSource:    *mtlsSource,
 	})
 	if err != nil {
 		log.Fatal(err)
@@ -387,6 +402,7 @@ func main() {
 	server := &http.Server{
 		Addr:              *listenAddr,
 		Handler:           mux,
+		TLSConfig:         tlsConfig,
 		ReadTimeout:       10 * time.Second,
 		ReadHeaderTimeout: 5 * time.Second,
 		WriteTimeout:      10 * time.Second,

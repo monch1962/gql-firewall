@@ -12,7 +12,7 @@ three-stage migration from header mode to verified keys.
 | `header` (default) | `X-API-Key` prefix | Asserted, not verified | Only for deployments behind a trusted gateway that authenticates the caller and strips inbound `X-API-Key` |
 | `hmac` | Signed key, verified against `--tenant-key-secret` | Verified | Key format below; expired or forged keys get `401` |
 | `jwt` | JWT in `Authorization: Bearer`, verified against a JWKS | Verified | RS/PS/ES/EdDSA only; issuer, audience and expiry checked |
-| `mtls` | — | — | Not implemented; requesting it fails at startup |
+| `mtls` | TLS client certificate, chain verified against `--tls-client-ca` | Verified | `--mtls-tenant-source` picks CN, DNS SAN or URI SAN |
 
 Whichever mode is active, the OPA input carries `tenant_identity_source`
 (`header` / `hmac` / `jwt` / `none`) and `tenant_known`, so policy can refuse asserted
@@ -212,6 +212,40 @@ set instead of minting keys of its own:
 
 Choose `jwt` when an IdP is already in place and the tenant maps to a claim;
 choose `hmac` when you need keys this firewall can mint and revoke itself.
+
+## mTLS mode
+
+Where a service mesh or gateway already issues client certificates, the tenant
+can come from the certificate itself — no token, no key:
+
+```bash
+./gql-firewall \
+  --tenant-mode=mtls \
+  --tls-cert /etc/gql/server.crt --tls-key /etc/gql/server.key \
+  --tls-client-ca /etc/gql/client-ca.pem \
+  --mtls-tenant-source cn          # cn | san-dns | san-uri
+```
+
+- The listener is forced to `RequireAndVerifyClientCert`, and the resolver
+  **re-verifies** the presented chain against the same CA pool with
+  `ExtKeyUsageClientAuth`. Without that second check, a listener configured with
+  `RequireAnyClientCert` (or with verification disabled) would let any
+  certificate name any tenant — the R95 bug at the transport layer. Certificates
+  from an unknown CA are refused even when the CN matches a real tenant.
+- The tenant is read from the common name, the first DNS SAN, or the **last path
+  segment** of the first URI SAN (`spiffe://cluster.local/ns/team/sa/acme` →
+  `acme`; a URI with no path falls back to the host). The result must be a
+  canonical tenant identifier: a certificate cannot carry `acme\ninjected` into
+  logs or policy input.
+- There is no anonymous path in this mode: a TLS connection without a client
+  certificate is `401`. Reaching the handler over plaintext is a configuration
+  error, not an unauthenticated request.
+- **Revocation** uses the R107 fingerprint set: revoke the SHA-256 of the
+  certificate DER (`openssl x509 -in client.crt -outform DER | sha256sum`).
+  Revoked certificates are counted as `tenant_identity_total{source="mtls",result="revoked"}`.
+- Client certificates are optional (ignored) in other modes unless
+  `--tls-client-auth=request|require` is set, in which case they authenticate the
+  connection but do not name the tenant.
 
 ## Responses
 

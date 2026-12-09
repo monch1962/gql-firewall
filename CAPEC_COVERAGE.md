@@ -588,3 +588,18 @@ prefer.
 accepted (default 15 minutes); operators who need faster retirement should lower
 it, revoke the specific token fingerprints (R107), or drive
 `/admin/jwks/reload` from their IdP's rotation hook.
+
+## Round 22 (Phase 3c): mTLS Tenant Identity
+
+CAPEC-21 — *Exploitation of Trusted Identifiers*, at the transport layer. Service
+meshes and gateways already issue client certificates, but there was no mode that
+turned one into a tenant, so the options were an unverified header (R95) or
+hand-rolled parsing of `r.TLS` with no CA pinning.
+
+| ID | Vector | Class | Control | Test file |
+|---|---|---|---|---|
+| R110 | Tenant identity from a TLS client certificate (unimplemented); a naive implementation would trust any presented certificate, repeating R95 at the transport layer | Trusted-identifier exploitation | `--tenant-mode=mtls` requires `--tls-cert`/`--tls-key` and `--tls-client-ca`; the listener is forced to `RequireAndVerifyClientCert` **and** the resolver re-verifies each chain against the same pool with `ExtKeyUsageClientAuth`, so a listener set to accept any certificate cannot mint an identity. Tenant comes from CN / DNS SAN / last URI-SAN path segment and must be canonical; no certificate or no TLS is `401`, never anonymous; certificates are revocable by the SHA-256 of their DER through the R107 set | internal/tenant/mtls_test.go, internal/proxy/attack_mtls_test.go, cmd/server/tlsconfig_test.go |
+
+**Residual scope:** no CRL/OCSP fetching — a certificate is trusted until it
+expires or its fingerprint is revoked; and revocation of an intermediate CA
+requires revoking each leaf fingerprint or restarting with a new CA bundle.
