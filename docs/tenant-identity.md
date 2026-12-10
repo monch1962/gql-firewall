@@ -186,8 +186,12 @@ set instead of minting keys of its own:
   key-confusion attack (`alg: none` is refused for the same reason). The token's
   `alg` must also match the key type, so an EC key cannot be used to verify an
   `RS256` header.
-- **Keys** come from a JWKS document, either a local file or an `http(s)` URL
-  fetched at startup (5 s timeout, 1 MB cap, redirects not followed). RSA moduli
+- **Keys** come from a JWKS document, either a local file or an **`https`** URL
+  fetched at startup (5 s timeout, 1 MB cap, redirects not followed). Plaintext
+  `http` is accepted only from a loopback host: the key set *is* the trust anchor
+  for every tenant identity, so a remote plaintext fetch lets an on-path attacker
+  substitute their own public key and mint tokens for any tenant — after which
+  every signature, `alg`, issuer, audience and expiry check passes. RSA moduli
   under 2048 bits, EC points that are not on the configured curve, duplicate
   `kid`s, and multi-key sets with an unlabelled key are all startup errors.
 - **Claims**: `exp` is required unless `--jwt-allow-no-expiry` is set, `nbf` is
@@ -204,7 +208,9 @@ set instead of minting keys of its own:
   /admin/jwks/reload` forces an immediate refresh for a just-published key set.
   Watch `gql_firewall_jwks_refresh_total{result}` and `gql_firewall_jwks_keys`:
   a sustained `failure` rate means the verifier is trusting keys the issuer may
-  already have withdrawn.
+  already have withdrawn. `gql_firewall_jwks_keys` is published from the loaded
+  set at startup as well as on every refresh, so it stays truthful with
+  `--jwt-jwks-refresh=0`.
 - **Revocation** works on the token string exactly as it does for HMAC keys
   (`POST /admin/revocations {"keys":["<token>"]}`), which is the only way to
   retire a JWT before its `exp`.

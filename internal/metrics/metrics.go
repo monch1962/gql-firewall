@@ -81,6 +81,14 @@ var (
 	})
 )
 
+// SetJWKSKeys publishes the number of verification keys currently trusted.
+// Callers set this when a key set is loaded or replaced outside RecordJWKSRefresh
+// (startup, for instance) — otherwise the gauge only updates on a refresh and a
+// deployment with rotation disabled would report zero keys forever.
+func SetJWKSKeys(keys int) {
+	JWKSKeys.Set(float64(keys))
+}
+
 // RecordJWKSRefresh records the outcome of a JWKS refresh attempt.
 func RecordJWKSRefresh(ok bool, keys int) {
 	result := "failure"

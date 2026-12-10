@@ -15,6 +15,7 @@ import (
 	"io"
 	"log"
 	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -233,16 +234,50 @@ func (s *jwkSet) pick(kid string) (*jwk, error) {
 	return nil, fmt.Errorf("%w: token has no kid and the JWKS holds %d keys", ErrInvalidKey, len(s.keys))
 }
 
-// FetchJWKS retrieves a JWKS document over HTTP(S). The response is size-bounded
-// and redirects are not followed: the URL is operator-configured, but a
-// redirect is an easy way to turn a trusted endpoint into an arbitrary fetch.
-func FetchJWKS(client *http.Client, rawURL string) ([]byte, error) {
+// validateJWKSURL parses and authorises a JWKS source URL.
+//
+// The key set is the trust anchor for every tenant identity, so the transport
+// that delivers it is a security decision rather than a convenience: https
+// anywhere, plaintext only where it cannot leave the host (loopback). A remote
+// plaintext fetch lets an on-path attacker substitute their own key set, after
+// which every signature, issuer, audience and expiry check in this file passes
+// for tokens they minted themselves.
+func validateJWKSURL(rawURL string) (*url.URL, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, fmt.Errorf("parsing JWKS URL: %w", err)
 	}
 	if u.Scheme != "https" && u.Scheme != "http" {
 		return nil, fmt.Errorf("JWKS URL scheme %q is not http or https", u.Scheme)
+	}
+	if u.Host == "" {
+		return nil, fmt.Errorf("JWKS URL %q has no host", rawURL)
+	}
+	// Hostname() strips the port and any userinfo section, so neither
+	// "http://127.0.0.1@evil.example/" nor "http://localhost.evil.example/"
+	// can masquerade as a local source.
+	if u.Scheme == "http" && !isLoopbackHost(u.Hostname()) {
+		return nil, fmt.Errorf("JWKS URL %q uses plaintext http to a non-loopback host; use https (or a loopback address) so the key set cannot be substituted in transit", rawURL)
+	}
+	return u, nil
+}
+
+// isLoopbackHost reports whether host names this machine.
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// FetchJWKS retrieves a JWKS document over HTTP(S). The response is size-bounded
+// and redirects are not followed: the URL is operator-configured, but a
+// redirect is an easy way to turn a trusted endpoint into an arbitrary fetch.
+// Plaintext is accepted only from a loopback host — see validateJWKSURL.
+func FetchJWKS(client *http.Client, rawURL string) ([]byte, error) {
+	if _, err := validateJWKSURL(rawURL); err != nil {
+		return nil, err
 	}
 	if client == nil {
 		client = &http.Client{
@@ -368,6 +403,10 @@ func newJWTResolver(opts Options) (Resolver, error) {
 		now:        now,
 	}
 	r.keys.Store(keys)
+	// Publish the starting key count: without this the gauge only updates on a
+	// refresh, so a deployment with rotation disabled reports zero trusted keys
+	// while the verifier is fully populated.
+	metrics.SetJWKSKeys(len(keys.keys))
 	return r, nil
 }
 
