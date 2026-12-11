@@ -2,7 +2,7 @@ module github.com/monch1962/gql-firewall
 
 go 1.26.0
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	github.com/open-policy-agent/opa v1.17.1

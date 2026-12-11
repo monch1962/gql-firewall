@@ -393,7 +393,7 @@ Rules of the model:
 ## Quick Start
 
 ### Prerequisites
-- Go 1.26.11+ (for building — the toolchain is pinned in `go.mod`; the go1.25 line is end-of-life and carries reachable `net/http` DoS advisories, as does go1.26.10 via GO-2026-6859)
+- Go 1.26.12+ (for building — the toolchain is pinned in `go.mod`; the go1.25 line is end-of-life and carries reachable `net/http` DoS advisories, as do go1.26.11 and earlier via GO-2026-7037/7049/7051/7052)
 - OPA 1.0+ (optional, for policy evaluation — `opa test opa-policies/` validates)
 
 ### Install & Run
@@ -665,10 +665,11 @@ Total:        628 test functions (731 including subtests) — all passing
 packages). Five regression guards (`internal/integration/toolchain_floor_test.go`) fail the
 build if `runtime.Version()`, the `go.mod` `toolchain` pin, the README's advertised floor, the
 `Dockerfile` builder image (`FROM golang:X.Y.Z`, which decides the stdlib baked into the
-released container), or the CI `GO_VERSION` line drops below `go1.26.11`, so a downgrade
+released container), or the CI `GO_VERSION` line drops below `go1.26.12`, so a downgrade
 cannot silently reintroduce the fixed stdlib vectors (HPACK encoder race crash,
 HTTP/2 trailer memory exhaustion, MIME header memory-limit bypass, CONNECT
-desynchronization, x509 trust, MaxBytesReader header-race crash).
+desynchronization, x509 trust, MaxBytesReader header-race crash, ReverseProxy
+trailer/IDNA CPU exhaustion, HTTP/2 authority pooling, media-type allocation).
 
 ```bash
 # Run everything

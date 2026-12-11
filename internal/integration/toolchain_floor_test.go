@@ -10,22 +10,26 @@ import (
 )
 
 // Not in CAPEC: toolchain/dependency downgrade that silently reintroduces
-// fixed standard-library denial-of-service vectors (GO-2026-6603 … GO-2026-6859).
+// fixed standard-library denial-of-service vectors (GO-2026-6603 … GO-2026-7052).
 //
 // The sidecar terminates HTTP/1.1 and HTTP/2 and proxies to the upstream, so a
 // stdlib net/http regression is a first-class attack surface for this project:
 // the go1.25 line is out of support and carries 10 reachable advisories
 // (HPACK encoder race crash, HTTP/2 trailer memory exhaustion, MIME header
 // memory-limit bypass, CONNECT desynchronization, and related flow-control
-// abuse). GO-2026-6859 (go1.26.11) adds another: a data race in the
-// MaxBytesReader header path lets a client crash the HTTP/1 server — the exact
-// primitive this proxy relies on to bound request bodies. Pinning the build
-// back to a vulnerable toolchain would silently reopen all of them, so the
-// floor is asserted in CI rather than left to code review.
+// abuse). go1.26.12 closes four more that govulncheck traces straight through
+// httputil.ReverseProxy.ServeHTTP — our exact forwarding path: excessive CPU
+// forwarding many trailers (GO-2026-7052), excessive CPU in IDNA processing
+// (GO-2026-7051), an HTTPS proxy pooling an HTTP/2 connection under the target
+// authority (GO-2026-7049), and excessive allocations parsing media types
+// (GO-2026-7037). Pinning the build back to a vulnerable toolchain would
+// silently reopen all of them, so the floor is asserted in CI rather than left
+// to code review.
 func TestBuild_ToolchainAtLeastNetHTTPSecurityFloor(t *testing.T) {
 	// Lowest release that fixes every stdlib advisory govulncheck reported:
-	// go1.26.11 (net/http MaxBytesReader header race, GO-2026-6859).
-	const floor = "go1.26.11"
+	// go1.26.12 (net/http ReverseProxy trailer/IDNA CPU, HTTP/2 pooling,
+	// media-type allocation advisories: GO-2026-7037/7049/7051/7052).
+	const floor = "go1.26.12"
 
 	got := runtime.Version()
 	major, minor, patch, ok := parseGoVersion(got)
@@ -41,7 +45,7 @@ func TestBuild_ToolchainAtLeastNetHTTPSecurityFloor(t *testing.T) {
 	}
 	if minor < fn || (minor == fn && patch < fp) {
 		t.Fatalf("toolchain %q is below the security floor %s: "+
-			"stdlib advisories GO-2026-6603..6809 (net/http DoS, x509 trust) are reachable",
+			"stdlib advisories GO-2026-6603..7052 (net/http ReverseProxy DoS, x509 trust) are reachable",
 			got, floor)
 	}
 }
@@ -50,15 +54,15 @@ func TestBuild_ToolchainAtLeastNetHTTPSecurityFloor(t *testing.T) {
 // contract: the local runtime can be modern while go.mod still pins a
 // vulnerable toolchain, which would downgrade CI and container builds.
 func TestBuild_GoModToolchainPinnedToSecurityFloor(t *testing.T) {
-	requireVersionAtLeast(t, pinnedToolchain(t), "go1.26.11", "go.mod toolchain pin",
+	requireVersionAtLeast(t, pinnedToolchain(t), "go1.26.12", "go.mod toolchain pin",
 		"CI and container builds would compile with a toolchain carrying the advisories the pin exists to exclude")
 }
 
 // Not in CAPEC: documentation drift from the asserted toolchain security floor.
 // The README states the minimum Go version a builder must use; if that drifts
-// below the go.mod pin it invites a build with GO-2026-6859 (net/http
-// MaxBytesReader header race) — the exact primitive this proxy relies on to
-// bound request bodies. A pin nobody re-reads is how the downgrade returns.
+// below the go.mod pin it invites a build with the reachable net/http advisories
+// (GO-2026-7037/7049/7051/7052: ReverseProxy trailer/IDNA CPU, HTTP/2 pooling,
+// media-type allocation) — the exact forwarding path this proxy exposes.
 func TestBuild_ReadmeToolchainFloorIsNotBelowPin(t *testing.T) {
 	pinned := pinnedToolchain(t)
 
@@ -80,9 +84,9 @@ func TestBuild_ReadmeToolchainFloorIsNotBelowPin(t *testing.T) {
 // decides what the shipped image *is* compiled with. Its `FROM golang:X.Y.Z`
 // tag, not the local runtime and not go.mod prose, bakes the stdlib into the
 // released container. A go.mod bump that leaves the builder tag behind yields
-// an image carrying GO-2026-6859 (net/http MaxBytesReader header race) while
-// every other floor assertion stays green — the container is deployed, so this
-// is the most consequential of the drift paths.
+// an image carrying GO-2026-7037/7049/7051/7052 (net/http ReverseProxy DoS)
+// while every other floor assertion stays green — the container is deployed, so
+// this is the most consequential of the drift paths.
 func TestBuild_DockerfileBuilderImageAtLeastPin(t *testing.T) {
 	pinned := pinnedToolchain(t)
 
